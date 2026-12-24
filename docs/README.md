@@ -8,6 +8,7 @@
   <a href="https://github.com/Agioah/agio-sync/actions/workflows/ci.yml"><img src="https://github.com/Agioah/agio-sync/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-dca77f" alt="Windows 10 and 11">
   <a href="https://github.com/Agioah/agio-addon"><img src="https://img.shields.io/badge/addon-Agio-f16436" alt="The Agio addon"></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-dca77f" alt="GPL-3.0 license"></a>
 </p>
 
 The Windows app that keeps the auction prices of the [Agio addon](https://github.com/Agioah/agio-addon) up to date in World
@@ -71,6 +72,12 @@ Use the forms in the [issues](https://github.com/Agioah/agio-sync/issues/new/cho
 
 Fixes, texts in Spanish or English and ideas are welcome: see [CONTRIBUTING.md](../.github/CONTRIBUTING.md). This repository
 is part of [Agio on GitHub](https://github.com/Agioah). Only its owner approves and publishes changes.
+
+## License
+
+The code is open source under the [GPL-3.0 license](../LICENSE). The name "Agio", its logo and its pictures are not part of
+it: see [trademarks.md](trademarks.md). The window uses the font [Inter](https://github.com/rsms/inter), under the SIL Open
+Font License 1.1 (`ui/fonts/OFL.txt`).
 
 Agio is not affiliated with or endorsed by Blizzard Entertainment. World of Warcraft and Blizzard are trademarks of
 Blizzard Entertainment, Inc.

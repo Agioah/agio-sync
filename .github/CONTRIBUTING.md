@@ -34,6 +34,8 @@ Only the owner validates design. A change of the window is reviewed in the proto
   file.
 - Do not skip the hooks (`--no-verify`). Fix what they report.
 
+What you send is published under the license of the project, GPL-3.0.
+
 ## Reporting
 
 Bugs and ideas: the issue forms. Security problems: see `SECURITY.md`.
