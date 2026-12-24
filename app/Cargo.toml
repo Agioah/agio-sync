@@ -23,12 +23,12 @@ serde_json = "1"
 chrono = { version = "0.4", features = ["clock"] }
 thiserror = "2"
 agio-sync-core = { path = "../core" }
-ed25519-dalek = "2"
-base64 = "0.22"
-sha2 = "0.10"
-rand = "0.8"
+ed25519-dalek = "3"
+base64 = "0.23"
+sha2 = "0.11"
+rand = "0.10"
 keyring = { version = "3", features = ["windows-native"] }
-notify = "8"
+notify = "9"
 sysinfo = "0.40.5"
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-notification = "2.8.1"
@@ -37,4 +37,4 @@ tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_System_Threading"] }
