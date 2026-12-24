@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use flate2::{write::GzEncoder, Compression};
-use rand::RngCore;
+use rand::Rng;
 use reqwest::blocking::Client;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -222,7 +222,7 @@ pub fn hmac_sha256_hex(secret: &[u8], message: &[u8]) -> String {
 
 pub fn generate_nonce() -> String {
     let mut bytes = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     bytes_to_hex(&bytes)
 }
 
