@@ -857,7 +857,7 @@ pub fn is_safe_file_name(name: &str) -> bool {
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
+    crate::logging::encode_lower_hex(&hasher.finalize())
 }
 #[cfg(test)]
 mod tests {
