@@ -1,0 +1,4 @@
+allowBuilds:
+  lefthook: true
+  esbuild: true
+  workerd: true

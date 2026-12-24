@@ -1,0 +1,55 @@
+# Agio Sync, the desktop app: tools and commands. `mise tasks` lists them.
+[tools]
+node = "26.6.0"
+pnpm = "11.20.0"
+rust = { version = "1.95.0", components = "rustfmt,clippy" }
+gitleaks = "8.30.1"
+"github:tauri-apps/tauri" = { version = "2.13.0", version_prefix = "tauri-cli-v", platforms = { windows-x64 = { asset_pattern = "cargo-tauri-x86_64-pc-windows-msvc.zip" }, linux-x64 = { asset_pattern = "cargo-tauri-x86_64-unknown-linux-gnu.tgz" }, macos-arm64 = { asset_pattern = "cargo-tauri-aarch64-apple-darwin.zip" }, macos-x64 = { asset_pattern = "cargo-tauri-x86_64-apple-darwin.zip" } } }
+
+[tasks.install]
+description = "Install the locked dependencies and the git hooks"
+run = ["pnpm install --frozen-lockfile", "pnpm exec lefthook install"]
+
+[tasks."check:privacy"]
+description = "No personal path, private address or e-mail in the tracked files"
+run = "node scripts/privacy-check.mjs"
+
+[tasks."check:secrets"]
+description = "Scan the working tree for secrets"
+run = "gitleaks dir . --no-banner --redact --config .gitleaks.toml"
+
+[tasks."check:history"]
+description = "Scan the whole git history for secrets"
+run = "gitleaks git . --no-banner --redact --config .gitleaks.toml"
+
+[tasks."check:rust"]
+description = "Format-check and clippy lint (warnings as errors) of the core and the app"
+run = ["cargo fmt --all --check", "cargo clippy --workspace --all-targets --locked -- -D warnings"]
+
+[tasks.test]
+description = "Unit and offline integration tests of the core and the app"
+run = "cargo test --workspace --locked"
+
+[tasks.build]
+description = "Build the prod Agio Sync installer (NSIS) in app. Needs AGIO_VAULT_URL in the shell: the release build fails without it"
+dir = "app"
+env = { AGIO_SYNC_CHANNEL = "prod" }
+run = "cargo tauri build --bundles nsis"
+
+[tasks."build:dev"]
+description = "Build the dev Agio Sync installer (Agio Sync Dev, its own identifier, installs beside prod). Needs AGIO_VAULT_URL; never checks for updates"
+dir = "app"
+env = { AGIO_SYNC_CHANNEL = "dev" }
+run = "cargo tauri build --bundles nsis --config tauri.dev.conf.json"
+
+[tasks.release]
+description = "Publish the prod Agio Sync release (signed NSIS installer and app/latest.json to Agio Vault). Only from a clean prod checkout, with a newer version"
+run = "pwsh -NoProfile -File scripts/publish-release.ps1"
+
+[tasks."design:build"]
+description = "Build the design prototype (the real window with sample data) in dist/prototype"
+run = "node scripts/design-build.mjs"
+
+[tasks.check]
+description = "Every check"
+depends = ["check:rust", "test", "design:build", "check:privacy", "check:secrets"]

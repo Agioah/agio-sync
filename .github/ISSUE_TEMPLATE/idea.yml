@@ -1,0 +1,17 @@
+name: Idea / Idea
+description: A change or a feature you would like. / Un cambio o una función que te gustaría.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste keys, e-mails, personal paths, character names or your saved data (SavedVariables).**
+        **No pegues claves, correos, rutas personales, nombres de personaje ni tus datos guardados (SavedVariables).**
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like? / ¿Qué te gustaría?
+      description: Describe the change or the feature. / Describe el cambio o la función.
+    validations:
+      required: true

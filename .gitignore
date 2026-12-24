@@ -1,0 +1,11 @@
+target/
+node_modules/
+app/gen/schemas/
+dist/
+.wrangler/
+.env
+.env.*
+!.env.example
+*.log
+.claude/settings.local.json
+*SavedVariables*

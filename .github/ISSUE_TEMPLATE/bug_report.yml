@@ -1,0 +1,39 @@
+name: Bug report / Informe de error
+description: Something does not work. / Algo no funciona.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not paste keys, e-mails, personal paths, character names or your saved data (SavedVariables).**
+        **No pegues claves, correos, rutas personales, nombres de personaje ni tus datos guardados (SavedVariables).**
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / ¿Qué ha pasado?
+      description: Describe the problem and what you expected. / Describe el problema y lo que esperabas.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Pasos para reproducirlo
+      description: What you did, in order. / Lo que hiciste, en orden.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version of Agio Sync / Versión de Agio Sync
+      description: At the bottom of the options. / Al final de las opciones.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before you submit / Antes de enviar
+      options:
+        - label: I removed personal data and character names. / He quitado datos personales y nombres de personaje.
+          required: true

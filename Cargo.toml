@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["app", "core"]
+
+# Size-oriented release build: the installed exe is what the player downloads. panic = "abort" is safe here: the crate
+# uses no catch_unwind and no panic hook. A panic in a worker thread now ends the process instead of only that thread.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+panic = "abort"

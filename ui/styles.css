@@ -1,0 +1,1054 @@
+/* Agio Sync shell: approved design tokens (dark, Inter, radius 14-18 px).
+   One window (min 760x560, default 900x640, max 1280x860 logical): every view fits without scrolling. */
+
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/inter-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --bg: #12141a;
+  --bg-deep: #0b0c10;
+  --card: #1a1d25;
+  --card-raised: #232733;
+  --border: #2a2e3a;
+  --border-strong: #343949;
+  --text: #eef0f5;
+  --text-2: #d4d8e2;
+  --muted: #aab0c0;
+  --accent: #f2b84b;
+  --accent-text: #1b1406;
+  --accent-soft: #3a2c0f;
+  --ok: #9fe3b0;
+  --ok-soft: #15301f;
+  --danger: #f2705b;
+  --danger-soft: #3a1812;
+  --radius-card: 14px;
+  --radius-control: 10px;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  /* Nothing scrolls: content that does not fit would be clipped here, and the E2E checks it never happens. */
+  overflow: hidden;
+  user-select: none;
+}
+
+body {
+  border: 1px solid var(--border);
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* Frame: title bar on top, the one view below it. */
+.frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Title bar (custom, no Windows chrome). */
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px 10px 16px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.logo {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.app-name {
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.pill {
+  font-size: 12px;
+  border-radius: 999px;
+  padding: 3px 10px;
+  white-space: nowrap;
+}
+
+.pill.ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.pill.offline {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+.icon-btn:hover {
+  background: var(--card-raised);
+  color: var(--text);
+}
+
+.icon-btn:active {
+  transform: scale(0.96);
+}
+
+.icon-btn:focus-visible,
+.btn:focus-visible,
+.seg-btn:focus-visible,
+.tab:focus-visible,
+.switch:focus-visible,
+.link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Dashboard and wizard: the cards share the height; the house card and the needs/missing card take what is left. */
+.content {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: clamp(14px, 2vh, 20px) clamp(16px, 2.4vw, 24px) clamp(14px, 2vh, 20px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+#wizard,
+.dashboard {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 14px 16px;
+  transition: border-color 180ms var(--ease-out), filter 180ms var(--ease-out);
+}
+
+.card:hover {
+  border-color: var(--border-strong);
+}
+
+.card.warn {
+  border-color: #6b5320;
+}
+
+/* A card that takes the height left over, with its content centred in it (the house card, the needs/missing card). */
+.grow-card {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+}
+
+.card-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.wrap-any {
+  overflow-wrap: anywhere;
+}
+
+.title-lg {
+  margin: 0;
+  font-size: clamp(19px, 2.2vw, 22px);
+  font-weight: 700;
+}
+
+.title-md {
+  margin: 0;
+  font-size: clamp(16px, 1.8vw, 18px);
+  font-weight: 700;
+}
+
+.title-sm {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 12px;
+}
+
+.desc {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.warn-text {
+  color: var(--accent);
+}
+
+.section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.badge-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.badge-icon.accent {
+  background: var(--accent-soft);
+}
+
+.badge-icon.ok {
+  background: var(--ok-soft);
+}
+
+.tile {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.tile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.kv-label {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kv-value {
+  margin: 0;
+  font-size: clamp(14px, 1.5vw, 16px);
+  font-weight: 600;
+}
+
+/* Main view: status hero. */
+.hero {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.hero-text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.hero-note {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 9px 12px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.hero-note p {
+  margin: 0;
+}
+
+.hero-note svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+/* Main view: the cards that replace the hero (a ruleset to pick, a character to find). */
+.needs-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px;
+}
+
+.needs-save {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.needs-save .desc {
+  margin: 0;
+  text-align: right;
+}
+
+.actions-end {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn-row.end {
+  justify-content: flex-end;
+}
+
+/* Main view: the house card footer and the two bottom cards (side by side when wide, stacked when narrow). */
+.house-foot {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 10px;
+}
+
+.pair > .card {
+  min-width: 0;
+}
+
+/* The banner: one compact strip with its action, for a missing Agio file. */
+.banner {
+  border-color: #6b5320;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 14px;
+}
+
+.banner .title-sm {
+  display: inline;
+}
+
+/* The update line: a slimmer banner above the dashboard, with its install action. */
+.update-line {
+  padding: 8px 14px;
+}
+
+.update-line p {
+  margin: 0;
+}
+
+.update-line .message {
+  flex-basis: 100%;
+}
+
+/* Shared controls: one button set for the whole app, one compact size. */
+.btn {
+  min-height: 32px;
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--card-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: transform 160ms var(--ease-out), filter 160ms var(--ease-out), background-color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out), outline-color 150ms var(--ease-out);
+}
+
+.btn:hover:not(:disabled) {
+  border-color: #4a5068;
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0);
+  filter: brightness(0.94);
+}
+
+.btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 700;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: #ffd58a;
+  border-color: #ffd58a;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* The sync button while a pass runs: a small ring turns in the button. */
+.btn.busy::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: spin 0.9s linear infinite;
+}
+
+.link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  transition: color 160ms var(--ease-out);
+}
+
+.link:hover {
+  color: #ffd58a;
+}
+
+/* Segmented control. The selection changes with a short fade of its background. */
+.seg {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 4px;
+}
+
+/* The selection: one accent thumb that slides from option to option (placed by common.js). */
+.seg-thumb {
+  position: absolute;
+  border-radius: 7px;
+  background: var(--accent);
+  pointer-events: none;
+  transition: left 220ms var(--ease-out), top 220ms var(--ease-out), width 220ms var(--ease-out), height 220ms var(--ease-out);
+}
+
+.seg-thumb.instant {
+  transition: none;
+}
+
+.seg-btn {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-height: 30px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 180ms var(--ease-out), color 180ms var(--ease-out), outline-color 150ms var(--ease-out);
+}
+
+.seg-btn:hover:not(:disabled):not(.on) {
+  background: var(--card-raised);
+}
+
+.seg-btn.on {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.seg-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.field-label {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Switch. The knob slides and the track fades. */
+.switch {
+  position: relative;
+  width: 46px;
+  height: 26px;
+  flex: none;
+  border-radius: 13px;
+  border: 0;
+  background: var(--border-strong);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color 180ms var(--ease-out);
+}
+
+.switch span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--muted);
+  transition: left 180ms var(--ease-out), background-color 180ms var(--ease-out);
+}
+
+.switch.on {
+  background: var(--accent);
+}
+
+.switch.on span {
+  left: 23px;
+  background: var(--accent-text);
+}
+
+.switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Messages. */
+.message {
+  font-size: 13px;
+  border-radius: var(--radius-control);
+  padding: 8px 12px;
+  margin: 0;
+}
+
+.message.error {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.message.info {
+  color: var(--text-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+
+.message.ok {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+
+/* Main view: the wizard. */
+.wizard-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wizard-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wizard-steps {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+
+.wizard-steps li {
+  flex: 1 1 140px;
+  padding: 7px 10px;
+  border-radius: var(--radius-control);
+  background: var(--card-raised);
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+  transition: background-color 220ms var(--ease-out), color 220ms var(--ease-out);
+}
+
+.wizard-steps li.done {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.wizard-steps li.on {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.wizard-step {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+
+.folder-row {
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.wizard-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 10px 16px;
+}
+
+.wizard-footer .desc {
+  margin: 0;
+}
+
+.wizard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.pickers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+}
+
+.progress {
+  position: relative;
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 3px;
+  background: var(--card-raised);
+  overflow: hidden;
+}
+
+.progress span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 35%;
+  border-radius: 3px;
+  background: var(--accent);
+  animation: wizard-slide 1.2s ease-in-out infinite;
+}
+
+/* Options view: same window. Tabs on top, the panels in the middle, Save and Cancel at the bottom. */
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 14px 0;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+  overflow: hidden;
+}
+
+.tab {
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 160ms var(--ease-out), border-color 160ms var(--ease-out);
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab.on {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.options-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: clamp(12px, 2vh, 16px) clamp(16px, 2.4vw, 22px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.tab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+.panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 2px 18px;
+}
+
+/* General and Notifications: two columns of toggles when the window is wide, one column when it is narrow. */
+.panel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  column-gap: 26px;
+}
+
+.panel-table {
+  padding: 4px 14px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.row.first {
+  border-top: 0;
+}
+
+.panel-grid > .wide {
+  grid-column: 1 / -1;
+}
+
+.row.stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.options-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 10px clamp(16px, 2.4vw, 22px);
+  border-top: 1px solid var(--border);
+  flex: none;
+}
+
+.options-footer .footer-msg {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The running version, at the bottom left of the settings view. */
+.options-footer .app-version {
+  margin: 0 auto 0 0;
+  white-space: nowrap;
+}
+
+.note-line {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.disclaimer {
+  background: var(--accent-soft);
+  border: 1px solid #6b5320;
+  border-radius: var(--radius-control);
+  padding: 9px 12px;
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--text-2);
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.disclaimer svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.disclaimer p {
+  margin: 0;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 7px 8px;
+  border-top: 1px solid var(--border);
+}
+
+th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+  border-top: 0;
+}
+
+td.actions {
+  text-align: right;
+}
+
+code {
+  background: var(--card-raised);
+  color: var(--accent);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 13px;
+}
+
+/* Motion: short and subtle, ease-out, never on the first paint. Turned off for reduced motion below. */
+.enter {
+  animation: fade-in 180ms var(--ease-out) both;
+}
+
+.enter-back {
+  animation: fade-in 180ms var(--ease-out) both;
+}
+
+.view.enter {
+  animation: view-in 180ms var(--ease-out) both;
+}
+
+/* The view that leaves fades out over the view that arrives; it keeps its box and ignores the pointer. */
+.view.view-leaving {
+  position: absolute;
+  top: var(--titlebar-h, 56px);
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  pointer-events: none;
+  animation: view-out 160ms ease-in both;
+}
+
+.wizard-step.enter {
+  animation: step-forward 200ms var(--ease-out) both;
+}
+
+.wizard-step.enter-back {
+  animation: step-back 200ms var(--ease-out) both;
+}
+
+.leaving {
+  animation: fade-out 180ms ease-in both;
+}
+
+.flash {
+  animation: fade-update 320ms var(--ease-out);
+}
+
+.pill.pulse {
+  animation: pill-pulse 600ms var(--ease-out);
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes view-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes view-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes step-forward {
+  from { opacity: 0; transform: translateX(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes step-back {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes fade-update {
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+}
+
+@keyframes pill-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(159, 227, 176, 0.55); }
+  100% { box-shadow: 0 0 0 8px rgba(159, 227, 176, 0); }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes wizard-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *:not(.progress span),
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .progress span {
+    animation: wizard-slide 3s ease-in-out infinite;
+  }
+}
+
+.text-input {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-deep);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  outline: none;
+  user-select: text;
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.text-input::placeholder {
+  color: var(--muted);
+  opacity: 0.65;
+}
+
+.text-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.text-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* The activation key is a row of Options > General (`.row`); the rule only keeps it out of the way when hidden. */
+#activation-screen.hidden {
+  display: none;
+}

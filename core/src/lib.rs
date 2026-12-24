@@ -1,0 +1,14 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
+pub mod api;
+pub mod bridge;
+pub mod config;
+pub mod device;
+pub mod download_choice;
+pub mod history_bundle;
+pub mod layout;
+pub mod logging;
+pub mod manifest;
+pub mod scans;
+pub mod sync;
+pub mod writer;

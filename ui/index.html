@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agio Sync</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body data-view="main">
+    <div class="frame">
+      <header class="titlebar" data-tauri-drag-region>
+        <span class="logo" data-tauri-drag-region aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#1b1406" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18l5-6 4 3 7-9"></path></svg>
+        </span>
+        <span id="app-name" class="app-name" data-tauri-drag-region data-i18n="titlebar.app_name">Agio Sync</span>
+        <span id="conn-pill" class="pill ok" data-i18n="titlebar.connected">● Conectado</span>
+        <span class="spacer" data-tauri-drag-region></span>
+        <button id="btn-options" class="icon-btn" type="button" data-i18n-aria-label="titlebar.options" data-i18n-title="titlebar.options">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path></svg>
+        </button>
+        <button id="btn-options-back" class="icon-btn hidden" type="button" data-i18n-aria-label="titlebar.back" data-i18n-title="titlebar.back">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"></path></svg>
+        </button>
+        <span class="sep" aria-hidden="true"></span>
+        <button id="btn-min" class="icon-btn" type="button" data-i18n-aria-label="titlebar.minimize" data-i18n-title="titlebar.minimize">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 12h12"></path></svg>
+        </button>
+        <button id="btn-close" class="icon-btn" type="button" data-i18n-aria-label="titlebar.close" data-i18n-title="titlebar.close">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M7 7l10 10M17 7L7 17"></path></svg>
+        </button>
+      </header>
+
+      <!-- The dashboard view: first-run wizard, then the status cards. -->
+      <main id="view-main" class="view" data-view="main">
+        <div class="content">
+          <!-- First-time setup (settings.setup_done is false): four steps. The dashboard below is hidden meanwhile. -->
+          <section id="wizard" class="hidden" aria-labelledby="wizard-title">
+            <div class="card wizard-head">
+              <div class="wizard-title-row">
+                <p id="wizard-title" class="title-md" data-i18n="wizard.title">Primera configuración</p>
+                <p id="wizard-count" class="muted small"></p>
+              </div>
+              <ol id="wizard-steps" class="wizard-steps">
+                <li data-step="1" data-i18n="wizard.step_welcome">Bienvenida</li>
+                <li data-step="2" data-i18n="wizard.step_folder">WoW y Agio</li>
+                <li data-step="3" data-i18n="wizard.step_house">Casa de subastas</li>
+                <li data-step="4" data-i18n="wizard.step_sync">Primera sincronización</li>
+              </ol>
+            </div>
+
+            <!-- Step 1: what the app does. -->
+            <div class="card wizard-step" data-panel="1">
+              <p class="title-lg" data-i18n="wizard.welcome_title">Bienvenido a Agio Sync</p>
+              <p class="desc" data-i18n="wizard.welcome_body">Agio Sync mantiene al día los precios de subasta que usa tu addon Agio.</p>
+              <!-- Without a key the PC sends no scans: the switch gives way to the limit of the guest. -->
+              <div class="row first" data-no-key-hidden>
+                <div class="grow">
+                  <p class="title-sm" data-i18n="wizard.share_prices_title">Compartir los precios de tus escaneos</p>
+                  <p class="desc" data-i18n="wizard.share_prices_desc">Al terminar un Full Scan, la app envía solo los precios que cambiaron, para ayudar a mantenerlos al día. No incluye tu personaje ni tu cuenta de WoW; se asocia a tu licencia y tu equipo para evitar abusos. Puedes apagarlo aquí o en Opciones.</p>
+                </div>
+                <button id="wiz-share-prices" class="switch on" type="button" role="switch" aria-checked="true" data-i18n-aria-label="wizard.share_prices_title"><span></span></button>
+              </div>
+              <p id="wiz-guest-limit" class="desc hidden" data-no-key-only data-i18n="wizard.guest_limit">Sin clave puedes actualizar los precios unas pocas veces al día.</p>
+            </div>
+
+            <!-- Step 2: the Agio folder, found automatically or chosen by hand. -->
+            <div class="card wizard-step" data-panel="2">
+              <p class="title-md" data-i18n="wizard.folder_title">Carpeta de Agio</p>
+              <p class="desc" data-i18n="wizard.folder_body">Buscamos la carpeta de Agio dentro de tu instalación de WoW: Forever.</p>
+              <div class="card-row folder-row">
+                <div id="wiz-folder-icon" class="badge-icon ok" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9fe3b0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>
+                </div>
+                <div class="grow">
+                  <p id="wiz-folder-title" class="title-sm"></p>
+                  <p id="wiz-folder-path" class="desc wrap-any"></p>
+                </div>
+                <button id="btn-wiz-folder-change" class="btn" type="button" data-i18n="general.folder_change">Cambiar…</button>
+                <button id="btn-wiz-folder-detect" class="btn" type="button" data-i18n="general.folder_detect_again">Detectar de nuevo</button>
+              </div>
+              <p id="wiz-folder-warning" class="message info hidden"></p>
+            </div>
+
+            <!-- Step 3: the auction house. Detected values are shown; a ruleset (and, if the character is missing, the
+                 region and faction) must be picked before the step can continue. -->
+            <div class="card wizard-step" data-panel="3">
+              <p class="title-md" data-i18n="wizard.house_title">Tu casa de subastas</p>
+              <p id="wiz-house-body" class="desc"></p>
+              <p id="wiz-house-character" class="title-sm"></p>
+              <div id="wiz-house-tiles" class="tile-grid">
+                <div class="tile">
+                  <p class="kv-label" data-i18n="house.region">Región</p>
+                  <p id="wiz-house-region" class="kv-value"></p>
+                </div>
+                <div id="wiz-house-ruleset-tile" class="tile">
+                  <p class="kv-label" data-i18n="house.ruleset">Tipo de reino</p>
+                  <p id="wiz-house-ruleset" class="kv-value"></p>
+                </div>
+                <div class="tile">
+                  <p class="kv-label" data-i18n="house.faction">Facción</p>
+                  <p id="wiz-house-faction" class="kv-value"></p>
+                </div>
+              </div>
+              <div id="wiz-pickers" class="pickers">
+                <div id="wiz-col-region">
+                  <p class="field-label" data-i18n="house.region">Región</p>
+                  <div id="wiz-regions" class="seg" role="group" data-i18n-aria-label="house.region"></div>
+                </div>
+                <div>
+                  <p class="field-label" data-i18n="house.ruleset">Tipo de reino</p>
+                  <div id="wiz-rulesets" class="seg" role="group" data-i18n-aria-label="house.ruleset"></div>
+                </div>
+                <div id="wiz-col-faction">
+                  <p class="field-label" data-i18n="house.faction">Facción</p>
+                  <div id="wiz-factions" class="seg" role="group" data-i18n-aria-label="house.faction"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Step 4: the first sync, then "type /reload in the game". -->
+            <div class="card wizard-step" data-panel="4">
+              <p class="title-md" data-i18n="wizard.step_sync">Primera sincronización</p>
+              <p class="desc" data-i18n="wizard.sync_body">Descargamos los precios de tu casa de subastas. Puede tardar un momento.</p>
+              <div id="wiz-progress" class="progress hidden" role="progressbar" data-i18n-aria-label="wizard.sync_running">
+                <span></span>
+              </div>
+              <p id="wiz-sync-result" class="message hidden"></p>
+            </div>
+
+            <div class="card wizard-footer">
+              <p id="wizard-hint" class="desc grow"></p>
+              <div class="wizard-actions">
+                <button id="btn-wiz-back" class="btn" type="button" data-i18n="wizard.back">Atrás</button>
+                <button id="btn-wiz-next" class="btn primary" type="button" data-i18n="wizard.next">Siguiente</button>
+                <button id="btn-wiz-retry" class="btn" type="button" data-i18n="wizard.retry">Reintentar</button>
+                <button id="btn-wiz-finish" class="btn primary" type="button" data-i18n="wizard.finish">Terminar</button>
+              </div>
+            </div>
+            <p id="wizard-message" class="message hidden"></p>
+          </section>
+
+          <div id="dashboard" class="dashboard">
+            <!-- A newer version is available, or the Vault refuses this build (prices paused). One slim line; no dialog. -->
+            <section id="update-line" class="card banner update-line hidden" role="status">
+              <p id="update-text" class="grow"></p>
+              <button id="btn-update-install" class="btn primary" type="button" data-i18n="update.install">Instalar</button>
+              <p id="update-message" class="message hidden"></p>
+            </section>
+
+            <!-- Guest mode: the price updates left and when the next automatic one may run. One slim line. -->
+            <section id="guest-line" class="card banner hidden" role="status">
+              <p id="guest-text" class="grow"></p>
+            </section>
+
+            <!-- The price sharing, for a player who finished the setup before it existed. Nothing is sent until an answer. -->
+            <section id="share-notice" class="card banner hidden" role="status">
+              <div class="grow">
+                <p class="title-sm" data-i18n="share.notice_title">Ahora puedes compartir los precios de tus escaneos</p>
+                <p class="desc" data-i18n="options.share_prices_desc">Envía solo los precios que cambian en cada Full Scan. No incluye tu personaje ni tu cuenta de WoW; se asocia a tu licencia y tu equipo para evitar abusos.</p>
+              </div>
+              <button id="btn-share-off" class="btn" type="button" data-i18n="share.notice_off">No compartir</button>
+              <button id="btn-share-keep" class="btn primary" type="button" data-i18n="share.notice_keep">Compartir</button>
+            </section>
+
+            <!-- Data missing for an account (Agio file emptied or reset). One compact line. -->
+            <section id="banner" class="card banner hidden" role="alert">
+              <div class="badge-icon accent" aria-hidden="true">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f2b84b" stroke-width="2.4" stroke-linecap="round"><path d="M12 8v5M12 17h.01"></path><circle cx="12" cy="12" r="9"></circle></svg>
+              </div>
+              <div class="grow">
+                <p class="title-sm" data-i18n="banner.missing_title">Faltan datos de Agio</p>
+                <p class="desc" data-i18n="banner.missing_body">El archivo de Agio de tu cuenta está vacío o no tiene datos. Puedes restaurar la copia buena más reciente.</p>
+                <p id="banner-wow" class="desc hidden" data-i18n="restore.wow_running">Cierra WoW primero.</p>
+              </div>
+              <button id="btn-banner-restore" class="btn primary" type="button" data-i18n="banner.restore">Restaurar la copia buena más reciente</button>
+              <p id="banner-message" class="message hidden"></p>
+            </section>
+
+            <!-- Hero: status, last download, sync now and the reload note. Replaced by the cards below when a choice is needed. -->
+            <section id="hero" class="card hero grow-card">
+              <div class="hero-actions">
+                <div class="hero-text">
+                  <p id="hero-title" class="title-lg" data-i18n="hero.title_up_to_date">Precios al día</p>
+                  <p id="hero-meta" class="muted small"></p>
+                </div>
+                <button id="btn-sync" class="btn primary" type="button" data-i18n="hero.sync_now">Sincronizar ahora</button>
+              </div>
+              <div class="hero-note">
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f2b84b" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path></svg>
+                <p data-i18n="hero.reload_note">¿Estás jugando? Escribe /reload en el chat para ver los precios nuevos.</p>
+              </div>
+              <p id="sync-message" class="message hidden"></p>
+            </section>
+
+            <!-- needs-ruleset: a character was found but its ruleset is not remembered yet. Replaces the hero. -->
+            <section id="needs-ruleset" class="card warn grow-card hidden">
+              <div class="card-row">
+                <div class="badge-icon accent" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f2b84b" stroke-width="2.4" stroke-linecap="round"><path d="M12 8v5M12 17h.01"></path><circle cx="12" cy="12" r="9"></circle></svg>
+                </div>
+                <div class="grow">
+                  <p id="needs-title" class="title-md"></p>
+                  <p class="desc" data-i18n="house.needs_hint">La app encontró tu personaje, pero el juego no indica su tipo de reino.</p>
+                </div>
+              </div>
+              <div class="needs-controls">
+                <div class="grow">
+                  <p class="field-label" data-i18n="house.ruleset">Tipo de reino</p>
+                  <div id="needs-rulesets" class="seg" role="group" data-i18n-aria-label="house.ruleset"></div>
+                </div>
+                <div class="needs-save">
+                  <button id="btn-needs-save" class="btn primary" type="button" disabled data-i18n="house.needs_save">Guardar tipo de reino</button>
+                  <p id="needs-hint" class="desc"></p>
+                </div>
+              </div>
+            </section>
+
+            <!-- missing: no Agio character found; inline pickers, search again and use-and-sync. Replaces the hero. -->
+            <section id="missing" class="card warn grow-card hidden">
+              <div class="card-row">
+                <div class="badge-icon accent" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f2b84b" stroke-width="2.4" stroke-linecap="round"><path d="M12 8v5M12 17h.01"></path><circle cx="12" cy="12" r="9"></circle></svg>
+                </div>
+                <div class="grow">
+                  <p class="title-md" data-i18n="missing.title">No encontramos tu personaje</p>
+                  <p class="desc" data-i18n="missing.body">Pasa cuando Agio aún no se ha usado en el juego.</p>
+                  <p id="missing-reason" class="desc warn-text"></p>
+                </div>
+              </div>
+              <div class="pickers">
+                <div>
+                  <p class="field-label" data-i18n="house.region">Región</p>
+                  <div id="missing-regions" class="seg" role="group" data-i18n-aria-label="house.region"></div>
+                </div>
+                <div>
+                  <p class="field-label" data-i18n="house.ruleset">Tipo de reino</p>
+                  <div id="missing-rulesets" class="seg" role="group" data-i18n-aria-label="house.ruleset"></div>
+                </div>
+                <div>
+                  <p class="field-label" data-i18n="house.faction">Facción</p>
+                  <div id="missing-factions" class="seg" role="group" data-i18n-aria-label="house.faction"></div>
+                </div>
+              </div>
+              <div class="actions-end">
+                <button id="btn-search" class="btn" type="button" data-i18n="missing.search_again">Buscar de nuevo</button>
+                <button id="btn-use-manual" class="btn primary" type="button" data-i18n="missing.use_and_sync">Usar y sincronizar</button>
+              </div>
+              <p id="missing-message" class="message hidden"></p>
+            </section>
+
+            <!-- Auction house: detected (or chosen by hand). Never shows the realm. -->
+            <section id="house" class="card grow-card">
+              <h2 id="house-title" class="section-title" data-i18n="house.title_detected">Tu casa de subastas — detectada desde el juego</h2>
+              <div class="tile-grid">
+                <div class="tile">
+                  <p class="kv-label" data-i18n="house.region">Región</p>
+                  <p id="house-region" class="kv-value"></p>
+                </div>
+                <div class="tile">
+                  <p class="kv-label" data-i18n="house.ruleset">Tipo de reino</p>
+                  <p id="house-ruleset" class="kv-value"></p>
+                </div>
+                <div class="tile">
+                  <p class="kv-label" data-i18n="house.faction">Facción</p>
+                  <p id="house-faction" class="kv-value"></p>
+                </div>
+              </div>
+              <p class="desc house-foot">
+                <span id="house-source"></span>
+                <button id="btn-not-right" class="link" type="button" data-i18n="house.not_right">¿No es correcto?</button>
+              </p>
+            </section>
+
+            <div class="pair">
+              <!-- Agio addon folder. -->
+              <section class="card card-row">
+                <div id="addon-icon" class="badge-icon ok" aria-hidden="true">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#9fe3b0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"></path></svg>
+                </div>
+                <div class="grow">
+                  <p id="addon-title" class="title-sm" data-i18n="addon.found">Agio encontrado</p>
+                  <p id="addon-path" class="desc wrap-any"></p>
+                </div>
+              </section>
+
+              <!-- Auto-sync toggle (same state as the tray menu). -->
+              <section class="card card-row">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="autosync.title">Sincronizar automáticamente</p>
+                  <p id="autosync-desc" class="desc" data-i18n="autosync.desc">Cada 30 min, con la ventana abierta o desde la bandeja.</p>
+                  <p id="share-state" class="desc"></p>
+                </div>
+                <button id="btn-auto" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="autosync.title"><span></span></button>
+              </section>
+            </div>
+          </div>
+
+          <p id="main-message" class="message hidden"></p>
+        </div>
+      </main>
+
+      <!-- The Options view: same window, same size. Four tabs; Save applies the first three, Cancel discards them. -->
+      <section id="view-options" class="view hidden" data-view="options" aria-labelledby="options-title">
+        <nav class="tabs" role="tablist" data-i18n-aria-label="options.title">
+          <button id="tab-general" class="tab" type="button" role="tab" data-tab="general" data-i18n="options.tab_general">General</button>
+          <button id="tab-window" class="tab" type="button" role="tab" data-tab="window" data-i18n="options.tab_window">Ventana</button>
+          <button id="tab-auction" class="tab" type="button" role="tab" data-tab="auction" data-i18n="options.tab_auction">Casa de subastas</button>
+          <button id="tab-notifications" class="tab" type="button" role="tab" data-tab="notifications" data-i18n="options.tab_notifications">Notificaciones</button>
+          <button id="tab-backups" class="tab" type="button" role="tab" data-tab="backups" data-i18n="options.tab_backups">Copias</button>
+        </nav>
+
+        <div class="options-body">
+          <!-- General: language, the Agio folder, and the history download with its disclaimer. -->
+          <section id="panel-general" class="tab-body hidden">
+            <div class="panel panel-grid">
+              <div class="row first wide">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="general.language">Idioma</p>
+                  <p class="desc" data-i18n="general.language_desc">Idioma de las ventanas, la bandeja y los avisos.</p>
+                </div>
+                <div id="language" class="seg" role="group" data-i18n-aria-label="general.language"></div>
+              </div>
+
+              <!-- The activation key, optional: a PC without one runs as a guest. Activating a key moves it to that licence. -->
+              <div id="activation-screen" class="row wide" aria-labelledby="activation-title">
+                <div class="grow">
+                  <p id="activation-title" class="title-sm" data-i18n="activation.title">Clave de activación (opcional)</p>
+                  <p class="desc" data-i18n="activation.desc">Con una clave, la licencia se usa en este equipo. Sin clave, el equipo usa el modo invitado.</p>
+                  <p id="activation-status" class="desc"></p>
+                </div>
+                <div class="card-row folder-row">
+                  <input id="wiz-activation-key" type="text" class="text-input grow" autocomplete="off" data-i18n-placeholder="activation.key_placeholder" />
+                  <button id="btn-wiz-activate" class="btn primary" type="button" data-i18n="activation.activate">Activar</button>
+                </div>
+                <p id="wiz-activation-msg" class="message info hidden"></p>
+              </div>
+              <div class="row wide stack">
+                <div>
+                  <p class="title-sm" data-i18n="general.folder">Carpeta de Agio</p>
+                  <p id="folder-source" class="desc"></p>
+                  <p class="desc" data-i18n="general.folder_desc">Solo se usa si la detección no encuentra la carpeta. Debe contener Agio.toc.</p>
+                </div>
+                <p id="folder-path" class="kv-value wrap-any"></p>
+                <p id="folder-warning" class="message info hidden"></p>
+                <div class="btn-row">
+                  <button id="btn-folder-change" class="btn" type="button" data-i18n="general.folder_change">Cambiar…</button>
+                  <button id="btn-folder-detect" class="btn" type="button" data-i18n="general.folder_detect_again">Detectar de nuevo</button>
+                </div>
+              </div>
+              <div class="row wide">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="options.share_prices_title">Compartir los precios de tus escaneos</p>
+                  <p class="desc" data-i18n="options.share_prices_desc">Envía solo los precios que cambian en cada Full Scan. No incluye tu personaje ni tu cuenta de WoW; se asocia a tu licencia y tu equipo para evitar abusos.</p>
+                  <p class="desc hidden" data-no-key-only data-i18n="options.share_prices_guest_note">Necesita una clave de activación.</p>
+                </div>
+                <button id="sw-share-prices" class="switch on" type="button" role="switch" aria-checked="true" data-i18n-aria-label="options.share_prices_title"><span></span></button>
+              </div>
+              <div class="row wide">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="general.download_title">Historial de precios</p>
+                  <p id="download-choice" class="desc"></p>
+                  <p class="desc" data-i18n="general.download_desc">Lo eliges en Agio, dentro del juego. Agio Sync lo aplica en su siguiente pase.</p>
+                </div>
+              </div>
+              <div id="history-disclaimer" class="disclaimer wide hidden">
+                <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f2b84b" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path></svg>
+                <p data-i18n="general.history_disclaimer">Puede alargar bastante la pantalla de carga de WoW, puede subir el uso de memoria del juego en decenas de MB y puede ralentizar los equipos modestos.</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Window: start with Windows, start minimized, tray behaviour and what the close button does. -->
+          <section id="panel-window" class="tab-body hidden">
+            <div class="panel panel-grid">
+              <div class="row first">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="general.start_with_windows">Iniciar con Windows</p>
+                  <p class="desc" data-i18n="general.start_with_windows_desc">La app se abre sola al iniciar sesión, en segundo plano.</p>
+                </div>
+                <button id="sw-start-with-windows" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="general.start_with_windows"><span></span></button>
+              </div>
+              <div class="row first">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="general.start_minimized">Iniciar minimizado</p>
+                  <p class="desc" data-i18n="general.start_minimized_desc">La app arranca oculta en la bandeja y sincroniza en segundo plano.</p>
+                </div>
+                <button id="sw-start-minimized" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="general.start_minimized"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="general.always_minimize">Minimizar siempre a la bandeja</p>
+                  <p class="desc" data-i18n="general.always_minimize_desc">Al minimizar, la ventana se oculta en la bandeja en lugar de quedar en la barra de tareas.</p>
+                </div>
+                <button id="sw-always-minimize" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="general.always_minimize"><span></span></button>
+              </div>
+              <div class="row wide stack">
+                <div>
+                  <p class="title-sm" data-i18n="general.on_close">Al cerrar la ventana</p>
+                  <p id="close-hint" class="desc"></p>
+                </div>
+                <div id="close-behavior" class="seg" role="group" data-i18n-aria-label="general.on_close"></div>
+              </div>
+            </div>
+            <p class="note-line" data-i18n="options.quit_note">Para salir del todo, usa Salir en el menú del icono de la bandeja.</p>
+          </section>
+
+          <!-- Auction house -->
+          <section id="panel-auction" class="tab-body hidden">
+            <div class="panel">
+              <div class="row first">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="auction.detect">Detectar desde el juego</p>
+                  <p class="desc" data-i18n="auction.detect_desc">Usa la región de WoW y el personaje más reciente que usó Agio.</p>
+                </div>
+                <button id="sw-detect" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="auction.detect"><span></span></button>
+              </div>
+              <div id="auction-detected" class="row stack">
+                <p id="auction-source" class="desc"></p>
+                <div class="tile-grid">
+                  <div class="tile">
+                    <p class="kv-label" data-i18n="house.region">Región</p>
+                    <p id="detected-region" class="kv-value"></p>
+                  </div>
+                  <div class="tile">
+                    <p class="kv-label" data-i18n="house.ruleset">Tipo de reino</p>
+                    <p id="detected-ruleset" class="kv-value"></p>
+                  </div>
+                  <div class="tile">
+                    <p class="kv-label" data-i18n="house.faction">Facción</p>
+                    <p id="detected-faction" class="kv-value"></p>
+                  </div>
+                </div>
+                <div>
+                  <p class="field-label" data-i18n="auction.choose_ruleset">Cambiar tipo de reino</p>
+                  <div id="detected-rulesets" class="seg" role="group" data-i18n-aria-label="auction.choose_ruleset"></div>
+                </div>
+              </div>
+              <div id="auction-manual" class="row stack hidden">
+                <p class="desc" data-i18n="auction.manual_intro">Elige tu casa de subastas a mano:</p>
+                <div class="pickers">
+                  <div>
+                    <p class="field-label" data-i18n="house.region">Región</p>
+                    <div id="manual-regions" class="seg" role="group" data-i18n-aria-label="house.region"></div>
+                  </div>
+                  <div>
+                    <p class="field-label" data-i18n="house.ruleset">Tipo de reino</p>
+                    <div id="manual-rulesets" class="seg" role="group" data-i18n-aria-label="house.ruleset"></div>
+                  </div>
+                  <div>
+                    <p class="field-label" data-i18n="house.faction">Facción</p>
+                    <div id="manual-factions" class="seg" role="group" data-i18n-aria-label="house.faction"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Notifications -->
+          <section id="panel-notifications" class="tab-body hidden">
+            <div class="panel panel-grid">
+              <div class="row first">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="notifications.still_in_tray">Sigue en la bandeja</p>
+                  <p class="desc" data-i18n="notifications.still_in_tray_desc">Avisa la primera vez que cierras o minimizas la ventana.</p>
+                </div>
+                <button id="sw-notify-still-in-tray" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="notifications.still_in_tray"><span></span></button>
+              </div>
+              <div class="row first">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="notifications.new_prices">Precios nuevos listos</p>
+                  <p class="desc" data-i18n="notifications.new_prices_desc">Tras sincronizar, si WoW está abierto, recuerda escribir /reload.</p>
+                </div>
+                <button id="sw-notify-new-prices" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="notifications.new_prices"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="notifications.sync_problems">Problemas de sincronización</p>
+                  <p class="desc" data-i18n="notifications.sync_problems_desc">Avisa si no se pudieron descargar precios.</p>
+                </div>
+                <button id="sw-notify-sync-problems" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="notifications.sync_problems"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="notifications.history">Historial listo</p>
+                  <p class="desc" data-i18n="notifications.history_desc">Avisa cuando el historial pedido por Agio está listo. Escribe /reload en WoW.</p>
+                </div>
+                <button id="sw-notify-history" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="notifications.history"><span></span></button>
+              </div>
+              <div class="row">
+                <div class="grow">
+                  <p class="title-sm" data-i18n="notifications.backup">Problemas con las copias</p>
+                  <p class="desc" data-i18n="notifications.backup_desc">Avisa si una copia de Agio falla o si faltan datos del addon.</p>
+                </div>
+                <button id="sw-notify-backup" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="notifications.backup"><span></span></button>
+              </div>
+            </div>
+            <p class="note-line" data-i18n="notifications.footer">Son notificaciones de Windows: aparecen en la esquina y se van solas.</p>
+          </section>
+
+          <!-- Backups: acts at once, not part of Save. Shows the newest copies; the folder button opens them all. -->
+          <section id="panel-backups" class="tab-body hidden">
+            <p id="backups-wow" class="message info hidden" data-i18n="restore.wow_running">Cierra WoW primero.</p>
+            <p id="backups-message" class="message hidden"></p>
+            <div class="panel panel-table">
+              <p id="backups-empty" class="desc hidden" data-i18n="backups.empty">Todavía no hay copias.</p>
+              <table id="backups-table" class="hidden">
+                <thead>
+                  <tr>
+                    <th data-i18n="backups.col_date">Fecha</th>
+                    <th data-i18n="backups.col_size">Tamaño</th>
+                    <th data-i18n="backups.col_account">Cuenta</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="backups-rows"></tbody>
+              </table>
+              <p id="backups-more" class="desc hidden"></p>
+            </div>
+            <div class="btn-row end">
+              <button id="btn-open-backups" class="btn" type="button" data-i18n="backups.open_folder">Abrir carpeta de copias</button>
+            </div>
+          </section>
+        </div>
+
+        <footer class="options-footer">
+          <p id="app-version" class="app-version muted small"></p>
+          <p id="footer-message" class="message hidden footer-msg"></p>
+          <button id="btn-cancel" class="btn" type="button" data-i18n="options.cancel">Cancelar</button>
+          <button id="btn-save" class="btn primary" type="button" data-i18n="options.save">Guardar</button>
+        </footer>
+      </section>
+    </div>
+    <script src="js/common.js"></script>
+    <script src="js/options.js"></script>
+    <script src="js/main.js"></script>
+  </body>
+</html>

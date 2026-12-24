@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    # The app is for Windows only: its key storage, its paths and part of its code do not build or run elsewhere.
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      # The tests read the folder names and the fixtures with their exact line endings.
+      GIT_CONFIG_PARAMETERS: "'core.autocrlf=false'"
+    steps:
+      # Full history: `mise run check:history` scans every commit.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+
+      - name: Install dependencies
+        run: mise run install
+
+      - name: Check
+        run: mise run check
+
+      - name: Scan the git history for secrets
+        run: mise run check:history

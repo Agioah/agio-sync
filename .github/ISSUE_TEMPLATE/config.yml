@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Problem with the addon / Problema con el addon
+    url: https://github.com/Agioah/agio-addon/issues/new/choose
+    about: The addon has its own repository. / El addon tiene su propio repositorio.
+  - name: Security vulnerability / Vulnerabilidad de seguridad
+    url: https://github.com/Agioah/agio-sync/security/advisories/new
+    about: Report it privately, never in a public issue. / Repórtala en privado, nunca en un issue público. See SECURITY.md.

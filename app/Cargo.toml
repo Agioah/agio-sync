@@ -1,0 +1,40 @@
+[package]
+name = "agio-sync"
+version = "0.12.11"
+edition = "2021"
+description = "Agio Sync: desktop app that keeps the Agio addon prices up to date from Agio Vault"
+
+[lib]
+name = "agio_sync_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+# Test builds: `cargo build --release --features e2e` honours AGIO_SYNC_DATA_DIR and the --e2e-tray trigger. Release
+# builds without the feature ignore both.
+[features]
+e2e = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["clock"] }
+thiserror = "2"
+agio-sync-core = { path = "../core" }
+ed25519-dalek = "2"
+base64 = "0.22"
+sha2 = "0.10"
+rand = "0.8"
+keyring = { version = "3", features = ["windows-native"] }
+notify = "8"
+sysinfo = "0.40.5"
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security_Cryptography", "Win32_System_Threading"] }

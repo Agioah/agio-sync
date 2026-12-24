@@ -1,0 +1,39 @@
+# Contributing
+
+Thank you for helping. This is Agio Sync, the desktop app of Agio, for Windows.
+
+## How to run it
+
+You need [mise](https://mise.jdx.dev). It installs the tools of `mise.toml`.
+
+```sh
+mise install            # the tools of mise.toml
+mise run install        # the locked dependencies and the git hooks
+mise run check          # every check, the same as CI
+mise run design:build   # the window with sample data, in dist/prototype
+```
+
+[development.md](../docs/development.md) explains the environment variables and the builds. The server is a separate,
+private project: the tests run without it.
+
+## What is accepted
+
+- Fixes for bugs and for wrong texts, in Spanish and in English. Every visible text has both versions.
+- Documentation and tests.
+- Ideas, through the issue form. Discuss a larger change in an issue before you write it.
+
+Only the owner validates design. A change of the window is reviewed in the prototype before it is merged.
+
+## Rules
+
+- Open a pull request against `dev`, in a branch of its own, one change per pull request.
+- Read [AGENTS.md](../AGENTS.md): it holds the rules of the code.
+- Commits and pull requests in English, following Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, ...).
+- A change of behaviour comes with its test.
+- Never add a key, a token, an address of a server, an e-mail, a personal path, a character name or a real SavedVariables
+  file.
+- Do not skip the hooks (`--no-verify`). Fix what they report.
+
+## Reporting
+
+Bugs and ideas: the issue forms. Security problems: see `SECURITY.md`.

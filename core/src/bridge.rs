@@ -1,0 +1,1055 @@
+use crate::api::{map_http_error_with, ApiError};
+use crate::download_choice::HouseChoice;
+use crate::history_bundle::history_bundle_file_name;
+use crate::layout::{AddonFile, OutputLayout};
+use crate::logging::{Logger, TraceContext};
+use crate::writer::{
+    atomic_write, houses_file_name, houses_left_out, houses_text_without, load_etag_state,
+    write_etag_state, ADDON_LUA_FORMAT, HOUSES_FILENAME, HOUSE_FACTIONS,
+};
+use reqwest::blocking::{Client, RequestBuilder};
+use reqwest::header::AUTHORIZATION;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+pub const MACHINE_ID_HEADER: &str = "X-Machine-Id";
+/// The running Agio Sync version, sent on manifest requests so the Vault can answer with the latest app release.
+pub const APP_VERSION_HEADER: &str = "X-Agio-Sync-Version";
+/// The release channel of the running build (`prod` or `dev`), sent on manifest requests next to the version.
+pub const CHANNEL_HEADER: &str = "X-Agio-Sync-Channel";
+/// The W3C Trace Context header. Every bridge request carries it, so the Vault's logs join the app's.
+const TRACEPARENT_HEADER: &str = "traceparent";
+
+#[derive(Debug, Clone, Serialize)]
+struct LicenseRegisterBody<'a> {
+    /// Absent for a guest: the machine registers with no key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activation_key: Option<&'a str>,
+    machine_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<&'a str>,
+}
+
+/// The plan, kind and fetches of this device, as the Vault reports them (`access` of the register and manifest answers).
+/// `fetches_left` is `None` for a licence with no fetch limit (an activation key).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct GuestAccess {
+    pub plan: String,
+    pub kind: String,
+    /// Fetches a guest gets in a rolling day, as the Vault sets it. `None` for a licence with no limit.
+    #[serde(default)]
+    pub fetches_limit: Option<u32>,
+    #[serde(default)]
+    pub fetches_left: Option<u32>,
+    #[serde(default)]
+    pub last_fetch_at: Option<String>,
+    #[serde(default)]
+    pub next_fetch_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct LicenseRegisterOut {
+    pub token: String,
+    pub device_id: String,
+    pub license_id: String,
+    /// Absent for servers that predate guest mode.
+    #[serde(default)]
+    pub access: Option<GuestAccess>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ManifestFile {
+    pub name: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// The latest published Agio Sync release (top-level `app` of the manifest).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct AppRelease {
+    pub version: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub pub_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct ManifestOut {
+    pub schema: String,
+    pub schema_version: u32,
+    pub updated_at: String,
+    pub files: Vec<ManifestFile>,
+    /// The latest Agio Sync release, when the Vault publishes one. Absent for older servers.
+    #[serde(default)]
+    pub app: Option<AppRelease>,
+    /// The plan and the fetches of this device. Absent for older servers, and when the manifest is served unchanged.
+    #[serde(default)]
+    pub access: Option<GuestAccess>,
+}
+
+pub struct BridgeClient {
+    http: Client,
+    base_url: String,
+    app_version: Option<String>,
+    channel: Option<String>,
+    logger: Logger,
+}
+
+impl BridgeClient {
+    /// A client that logs to stdout. The app passes its own logger with [`BridgeClient::with_logger`].
+    pub fn new(base_url: impl Into<String>) -> Result<Self, ApiError> {
+        let http = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
+        Ok(Self {
+            http,
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            app_version: None,
+            channel: None,
+            logger: Logger::stdout(),
+        })
+    }
+
+    /// Sends the running app version (`X-Agio-Sync-Version`) on manifest requests.
+    pub fn with_app_version(mut self, version: impl Into<String>) -> Self {
+        self.app_version = Some(version.into());
+        self
+    }
+
+    /// Sends the release channel (`X-Agio-Sync-Channel`) on manifest requests.
+    pub fn with_channel(mut self, channel: impl Into<String>) -> Self {
+        self.channel = Some(channel.into());
+        self
+    }
+
+    /// Logs the requests and the checksum failures of this client to `logger` instead of stdout.
+    pub fn with_logger(mut self, logger: Logger) -> Self {
+        self.logger = logger;
+        self
+    }
+
+    /// Registers this machine for a licence. `current_token` is the device token already stored on this machine, if any:
+    /// it is sent as `Authorization: Bearer`, so the Vault can tell the real device from someone who only holds the key
+    /// (re-registering an active device may require it).
+    pub fn register_license(
+        &self,
+        activation_key: &str,
+        machine_id: &str,
+        label: Option<&str>,
+        current_token: Option<&str>,
+    ) -> Result<LicenseRegisterOut, ApiError> {
+        self.register_license_traced(
+            activation_key,
+            machine_id,
+            label,
+            current_token,
+            &TraceContext::new(),
+        )
+    }
+
+    /// [`BridgeClient::register_license`] within `trace`: the request sends `trace` as its `traceparent`.
+    pub fn register_license_traced(
+        &self,
+        activation_key: &str,
+        machine_id: &str,
+        label: Option<&str>,
+        current_token: Option<&str>,
+        trace: &TraceContext,
+    ) -> Result<LicenseRegisterOut, ApiError> {
+        self.register_traced(
+            Some(activation_key),
+            machine_id,
+            label,
+            current_token,
+            trace,
+        )
+    }
+
+    /// Registers this machine as a guest: no key, the Vault gives it a guest licence of one device (see the api spec).
+    /// `current_token` works as in [`BridgeClient::register_license`].
+    pub fn register_guest_traced(
+        &self,
+        machine_id: &str,
+        label: Option<&str>,
+        current_token: Option<&str>,
+        trace: &TraceContext,
+    ) -> Result<LicenseRegisterOut, ApiError> {
+        self.register_traced(None, machine_id, label, current_token, trace)
+    }
+
+    fn register_traced(
+        &self,
+        activation_key: Option<&str>,
+        machine_id: &str,
+        label: Option<&str>,
+        current_token: Option<&str>,
+        trace: &TraceContext,
+    ) -> Result<LicenseRegisterOut, ApiError> {
+        let url = format!("{}/v1/register", self.base_url);
+        let mut request = self.http.post(&url).json(&LicenseRegisterBody {
+            activation_key,
+            machine_id,
+            label,
+        });
+        if let Some(token) = current_token.map(str::trim).filter(|t| !t.is_empty()) {
+            request = request.header(AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let bytes = self.send(request, "register", trace)?;
+        serde_json::from_slice::<LicenseRegisterOut>(&bytes)
+            .map_err(|err| ApiError::InvalidResponse(err.to_string()))
+    }
+
+    pub fn fetch_manifest(&self, token: &str, machine_id: &str) -> Result<ManifestOut, ApiError> {
+        self.fetch_manifest_traced(token, machine_id, &TraceContext::new())
+    }
+
+    /// [`BridgeClient::fetch_manifest`] within `trace`.
+    pub fn fetch_manifest_traced(
+        &self,
+        token: &str,
+        machine_id: &str,
+        trace: &TraceContext,
+    ) -> Result<ManifestOut, ApiError> {
+        let url = format!("{}/v1/manifest", self.base_url);
+        let mut request = self
+            .http
+            .get(&url)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(MACHINE_ID_HEADER, machine_id);
+        if let Some(version) = &self.app_version {
+            request = request.header(APP_VERSION_HEADER, version);
+        }
+        if let Some(channel) = &self.channel {
+            request = request.header(CHANNEL_HEADER, channel);
+        }
+        let bytes = self.send(request, "manifest", trace)?;
+        serde_json::from_slice::<ManifestOut>(&bytes)
+            .map_err(|err| ApiError::InvalidResponse(err.to_string()))
+    }
+
+    pub fn download_file(
+        &self,
+        token: &str,
+        machine_id: &str,
+        file_name: &str,
+    ) -> Result<Vec<u8>, ApiError> {
+        self.download_file_traced(token, machine_id, file_name, &TraceContext::new())
+    }
+
+    /// [`BridgeClient::download_file`] within `trace`. The bytes are not checked here: the caller checks them against
+    /// the manifest before it writes them.
+    pub fn download_file_traced(
+        &self,
+        token: &str,
+        machine_id: &str,
+        file_name: &str,
+        trace: &TraceContext,
+    ) -> Result<Vec<u8>, ApiError> {
+        if !is_safe_file_name(file_name) {
+            return Err(ApiError::InvalidResponse(format!(
+                "unsafe file name in manifest: {file_name}"
+            )));
+        }
+        let url = format!("{}/v1/download/{file_name}", self.base_url);
+        let request = self
+            .http
+            .get(&url)
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(MACHINE_ID_HEADER, machine_id);
+        self.send(request, "download", trace)
+    }
+
+    /// Downloads every file of the manifest whose content changed into `output_dir`, each checked against its sha256.
+    pub fn sync_to_dir(
+        &self,
+        token: &str,
+        machine_id: &str,
+        output_dir: &Path,
+    ) -> Result<usize, ApiError> {
+        let trace = TraceContext::new();
+        fs::create_dir_all(output_dir)
+            .map_err(|err| ApiError::InvalidResponse(format!("create output_dir: {err}")))?;
+
+        let manifest = self.fetch_manifest_traced(token, machine_id, &trace.child_span())?;
+        let mut downloaded = 0usize;
+
+        for entry in &manifest.files {
+            if !is_safe_file_name(&entry.name) {
+                return Err(ApiError::InvalidResponse(format!(
+                    "unsafe file name in manifest: {}",
+                    entry.name
+                )));
+            }
+            let target = output_dir.join(&entry.name);
+            if let Ok(existing) = fs::read(&target) {
+                if sha256_hex(&existing) == entry.sha256 {
+                    continue;
+                }
+            }
+            let span = trace.child_span();
+            let bytes = self.download_file_traced(token, machine_id, &entry.name, &span)?;
+            verify_sha(&self.logger, &span, &bytes, &entry.sha256, &entry.name)?;
+            write_atomic(&self.logger, &span, &target, &bytes, &entry.name)?;
+            downloaded += 1;
+        }
+
+        Ok(downloaded)
+    }
+
+    /// One bridge pass for the target scope: the pricebook files of the house (`matches_target`), the houses file of the
+    /// region and ruleset (written as `pricebook_houses.lua`, the file the addon reads) and `pricebook_active.lua`.
+    /// The history bundle is not part of this pass: see [`BridgeClient::sync_history_bundle_to_dir`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_target_to_dir(
+        &self,
+        token: &str,
+        machine_id: &str,
+        output_dir: &Path,
+        region: &str,
+        ruleset: &str,
+        faction: &str,
+        houses: HouseChoice,
+    ) -> Result<BridgeSyncReport, ApiError> {
+        self.sync_target_to_dir_traced(
+            token,
+            machine_id,
+            output_dir,
+            region,
+            ruleset,
+            faction,
+            houses,
+            &TraceContext::new(),
+        )
+    }
+
+    /// [`BridgeClient::sync_target_to_dir`] within `trace`: every request of the pass is a child span of `trace`.
+    /// `houses` is what the player chose in the addon: the houses it leaves out of the addon's houses file.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_target_to_dir_traced(
+        &self,
+        token: &str,
+        machine_id: &str,
+        output_dir: &Path,
+        region: &str,
+        ruleset: &str,
+        faction: &str,
+        houses: HouseChoice,
+        trace: &TraceContext,
+    ) -> Result<BridgeSyncReport, ApiError> {
+        let manifest = self.fetch_manifest_traced(token, machine_id, &trace.child_span())?;
+        self.sync_target_from_manifest_traced(
+            token, machine_id, output_dir, region, ruleset, faction, houses, &manifest, trace,
+        )
+    }
+
+    /// The pass for a manifest that is already fetched. The app reads the manifest first, to see the guest's access
+    /// before it downloads anything, then calls this with the same manifest. The downloads are the same as
+    /// [`BridgeClient::sync_target_to_dir_traced`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_target_from_manifest_traced(
+        &self,
+        token: &str,
+        machine_id: &str,
+        output_dir: &Path,
+        region: &str,
+        ruleset: &str,
+        faction: &str,
+        houses: HouseChoice,
+        manifest: &ManifestOut,
+        trace: &TraceContext,
+    ) -> Result<BridgeSyncReport, ApiError> {
+        if let Err(mismatch) =
+            crate::manifest::check_addon_compat(output_dir, ADDON_LUA_FORMAT, true)
+        {
+            self.logger.error(
+                "bridge",
+                "addon_version_mismatch",
+                trace,
+                0,
+                json!({
+                    "addon_version": mismatch.addon_version(),
+                    "sync_version": env!("CARGO_PKG_VERSION"),
+                    "target_format": ADDON_LUA_FORMAT,
+                    "reason": mismatch.reason(),
+                    "detail": mismatch.to_string(),
+                }),
+            );
+            return Err(ApiError::AddonMismatch(mismatch.to_string()));
+        }
+        fs::create_dir_all(output_dir)
+            .map_err(|err| ApiError::InvalidResponse(format!("create output_dir: {err}")))?;
+        let layout = OutputLayout::detect_logged(output_dir, &self.logger, trace);
+        // The house of `pricebook_active.lua`: an empty faction (all houses) has none.
+        let active_faction = (!faction.is_empty()).then_some(faction);
+        // A stored addon format other than the current one makes the bridge fetch the addon-facing copies again, whatever
+        // their checksum says (see `store_addon_format`).
+        let stale_from = self.stale_addon_format(output_dir, trace);
+        let mut refreshed: Vec<&str> = Vec::new();
+
+        let houses_name = houses_file_name(region, ruleset);
+        let mut report = BridgeSyncReport {
+            app: manifest.app.clone(),
+            ..BridgeSyncReport::default()
+        };
+
+        let mut scope: Vec<&ManifestFile> = Vec::new();
+        for entry in &manifest.files {
+            if !is_safe_file_name(&entry.name) {
+                return Err(ApiError::InvalidResponse(format!(
+                    "unsafe file name in manifest: {}",
+                    entry.name
+                )));
+            }
+            if entry.name == houses_name {
+                let houses_report = self.sync_houses_file(
+                    token,
+                    machine_id,
+                    &layout,
+                    entry,
+                    active_faction,
+                    houses,
+                    stale_from.is_some(),
+                    &trace.child_span(),
+                )?;
+                if stale_from.is_some() && houses_report.changed {
+                    refreshed.push(HOUSES_FILENAME);
+                }
+                report.houses = Some(houses_report);
+                continue;
+            }
+            if matches_target(&entry.name, region, ruleset, faction) {
+                scope.push(entry);
+            }
+        }
+
+        let primary = primary_candidate(&scope);
+        for entry in &scope {
+            let is_primary = primary.is_some_and(|candidate| candidate.name == entry.name);
+            let target = if entry.name == EXTRAS_NAME {
+                layout.path(AddonFile::Extras)
+            } else if layout.is_split() {
+                // The split layout writes no per-series Lua copy: the primary of the scope is the active file.
+                if !is_primary {
+                    continue;
+                }
+                layout.path(AddonFile::Active)
+            } else {
+                output_dir.join(&entry.name)
+            };
+            let refresh_primary = stale_from.is_some() && is_primary;
+            let needs_download = match fs::read(&target) {
+                Ok(existing) => sha256_hex(&existing) != entry.sha256 || refresh_primary,
+                Err(_) => true,
+            };
+            if needs_download {
+                let span = trace.child_span();
+                let bytes = self.download_file_traced(token, machine_id, &entry.name, &span)?;
+                verify_sha(&self.logger, &span, &bytes, &entry.sha256, &entry.name)?;
+                write_atomic(&self.logger, &span, &target, &bytes, &entry.name)?;
+                report.pricebook_downloaded += 1;
+                if refresh_primary {
+                    refreshed.push(AddonFile::Active.file_name());
+                }
+            }
+        }
+
+        if let (false, Some(primary)) = (layout.is_split(), primary) {
+            let src = output_dir.join(&primary.name);
+            if let Ok(bytes) = fs::read(&src) {
+                let active_path = layout.path(AddonFile::Active);
+                let unchanged = fs::read(&active_path).is_ok_and(|current| current == bytes);
+                if !unchanged {
+                    write_atomic(
+                        &self.logger,
+                        trace,
+                        &active_path,
+                        &bytes,
+                        AddonFile::Active.file_name(),
+                    )?;
+                }
+            }
+        }
+        layout.remove_legacy_copies(&self.logger, trace);
+        if let Some(from) = stale_from {
+            self.store_addon_format(output_dir, from, &refreshed, trace);
+        }
+
+        Ok(report)
+    }
+
+    /// The stored addon format when it is not the current one, `None` when it is. `Some(0)` when the state file cannot be
+    /// read: the format is then unknown, and the failure is logged.
+    fn stale_addon_format(&self, output_dir: &Path, trace: &TraceContext) -> Option<u32> {
+        match load_etag_state(output_dir) {
+            Ok(state) => (state.addon_format != ADDON_LUA_FORMAT).then_some(state.addon_format),
+            Err(err) => {
+                self.logger.warn(
+                    "writer",
+                    "addon_format_state_read_failed",
+                    trace,
+                    0,
+                    json!({ "error": err.to_string() }),
+                );
+                Some(0)
+            }
+        }
+    }
+
+    /// Stores the current addon format once a stale pass has fetched its addon-facing copies. The bridge has no renderer of
+    /// its own: the Vault publishes the bytes, so the refresh asks for them again. A state file that cannot be read is left
+    /// as it is, and the next pass refreshes again.
+    fn store_addon_format(
+        &self,
+        output_dir: &Path,
+        from: u32,
+        files: &[&str],
+        trace: &TraceContext,
+    ) {
+        let mut state = match load_etag_state(output_dir) {
+            Ok(state) => state,
+            Err(err) => {
+                self.logger.warn(
+                    "writer",
+                    "addon_format_state_write_skipped",
+                    trace,
+                    0,
+                    json!({ "error": err.to_string() }),
+                );
+                return;
+            }
+        };
+        state.addon_format = ADDON_LUA_FORMAT;
+        if let Err(err) = write_etag_state(output_dir, &state, &self.logger, trace) {
+            self.logger.warn(
+                "writer",
+                "addon_format_state_write_failed",
+                trace,
+                0,
+                json!({ "error": err.to_string() }),
+            );
+            return;
+        }
+        self.logger.info(
+            "writer",
+            "addon_files_rewritten",
+            trace,
+            0,
+            json!({ "from": from, "to": ADDON_LUA_FORMAT, "files": files, "source": "bridge" }),
+        );
+    }
+
+    /// The houses file of the scope. The published whole file is cached in the Agio folder, in both layouts, and is
+    /// downloaded only when its bytes change. The addon-facing `pricebook_houses.lua` is that file without the houses of
+    /// [`houses_left_out`]: the active house in the split layout, and the houses the player unticked in the addon. It is
+    /// written only when its content changes.
+    #[allow(clippy::too_many_arguments)]
+    fn sync_houses_file(
+        &self,
+        token: &str,
+        machine_id: &str,
+        layout: &OutputLayout,
+        entry: &ManifestFile,
+        active_faction: Option<&str>,
+        choice: HouseChoice,
+        refresh: bool,
+        trace: &TraceContext,
+    ) -> Result<HousesSyncReport, ApiError> {
+        let cache = layout.root().join(&entry.name);
+        let (whole, downloaded) = match fs::read(&cache) {
+            Ok(bytes) if !refresh && sha256_hex(&bytes) == entry.sha256 => (bytes, false),
+            _ => {
+                let bytes = self.download_file_traced(token, machine_id, &entry.name, trace)?;
+                verify_sha(&self.logger, trace, &bytes, &entry.sha256, &entry.name)?;
+                write_atomic(&self.logger, trace, &cache, &bytes, &entry.name)?;
+                (bytes, true)
+            }
+        };
+        let left_out = houses_left_out(layout, active_faction, choice);
+        let shown: Vec<u8> =
+            houses_text_without(&String::from_utf8_lossy(&whole), &left_out).into_bytes();
+        let target = layout.path(AddonFile::Houses);
+        let written = if fs::read(&target).is_ok_and(|current| current == shown) {
+            false
+        } else {
+            write_atomic(&self.logger, trace, &target, &shown, HOUSES_FILENAME)?;
+            true
+        };
+        Ok(HousesSyncReport {
+            changed: downloaded || written,
+            bytes: shown.len(),
+            houses: houses_in_file(&shown),
+        })
+    }
+
+    /// The history bundle of one house (`pricebook_history_<region>_<ruleset>_<faction>.json`), written into `output_dir`
+    /// when its content changed. `bundle` is `None` when the manifest has no bundle for the house yet. `app` is the
+    /// manifest's latest app release, whether or not there is a bundle.
+    pub fn sync_history_bundle_to_dir(
+        &self,
+        token: &str,
+        machine_id: &str,
+        output_dir: &Path,
+        region: &str,
+        ruleset: &str,
+        faction: &str,
+    ) -> Result<HistoryBundleReport, ApiError> {
+        self.sync_history_bundle_to_dir_traced(
+            token,
+            machine_id,
+            output_dir,
+            region,
+            ruleset,
+            faction,
+            &TraceContext::new(),
+        )
+    }
+
+    /// [`BridgeClient::sync_history_bundle_to_dir`] within `trace`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_history_bundle_to_dir_traced(
+        &self,
+        token: &str,
+        machine_id: &str,
+        output_dir: &Path,
+        region: &str,
+        ruleset: &str,
+        faction: &str,
+        trace: &TraceContext,
+    ) -> Result<HistoryBundleReport, ApiError> {
+        fs::create_dir_all(output_dir)
+            .map_err(|err| ApiError::InvalidResponse(format!("create output_dir: {err}")))?;
+        let name = history_bundle_file_name(region, ruleset, faction);
+        let manifest = self.fetch_manifest_traced(token, machine_id, &trace.child_span())?;
+        let app = manifest.app.clone();
+        let Some(entry) = manifest.files.iter().find(|entry| entry.name == name) else {
+            return Ok(HistoryBundleReport { app, bundle: None });
+        };
+        if !is_safe_file_name(&entry.name) {
+            return Err(ApiError::InvalidResponse(format!(
+                "unsafe file name in manifest: {}",
+                entry.name
+            )));
+        }
+        let target = output_dir.join(&entry.name);
+        if let Ok(existing) = fs::read(&target) {
+            if sha256_hex(&existing) == entry.sha256 {
+                return Ok(HistoryBundleReport {
+                    app,
+                    bundle: Some(HistoryBundleSync {
+                        file_name: entry.name.clone(),
+                        bytes: existing.len(),
+                        downloaded: false,
+                    }),
+                });
+            }
+        }
+        let span = trace.child_span();
+        let bytes = self.download_file_traced(token, machine_id, &entry.name, &span)?;
+        verify_sha(&self.logger, &span, &bytes, &entry.sha256, &entry.name)?;
+        write_atomic(&self.logger, &span, &target, &bytes, &entry.name)?;
+        Ok(HistoryBundleReport {
+            app,
+            bundle: Some(HistoryBundleSync {
+                file_name: entry.name.clone(),
+                bytes: bytes.len(),
+                downloaded: true,
+            }),
+        })
+    }
+
+    /// Sends one bridge request with its `traceparent` and returns the body of a success. The request is logged with its
+    /// operation, status and duration; a failure is logged as well. The token and the URL never reach a log.
+    fn send(
+        &self,
+        request: RequestBuilder,
+        operation: &str,
+        trace: &TraceContext,
+    ) -> Result<Vec<u8>, ApiError> {
+        let started = Instant::now();
+        let outcome = request
+            .header(TRACEPARENT_HEADER, trace.traceparent())
+            .send()
+            .and_then(|resp| {
+                let status = resp.status();
+                let retry_after = resp
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.trim().parse::<u64>().ok());
+                resp.bytes()
+                    .map(|bytes| (status, bytes.to_vec(), retry_after))
+            });
+        let duration_ms = elapsed_ms(started);
+        let (status, body, retry_after) = match outcome {
+            Ok(done) => done,
+            Err(err) => {
+                let message = err.without_url().to_string();
+                self.logger.error(
+                    "bridge",
+                    "request_failed",
+                    trace,
+                    duration_ms,
+                    json!({ "operation": operation, "error": message }),
+                );
+                return Err(ApiError::Transport(message));
+            }
+        };
+        if status.is_success() {
+            self.logger.debug(
+                "bridge",
+                "request_done",
+                trace,
+                duration_ms,
+                json!({ "operation": operation, "status": status.as_u16() }),
+            );
+            return Ok(body);
+        }
+        self.logger.warn(
+            "bridge",
+            "request_rejected",
+            trace,
+            duration_ms,
+            json!({ "operation": operation, "status": status.as_u16() }),
+        );
+        Err(map_http_error_with(status, &body, retry_after))
+    }
+}
+
+/// What one bridge pass wrote: the pricebook files that changed, and the houses file of the scope when the manifest has one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BridgeSyncReport {
+    pub pricebook_downloaded: usize,
+    pub houses: Option<HousesSyncReport>,
+    /// The latest app release the manifest announced (`None` when the server does not announce one).
+    pub app: Option<AppRelease>,
+}
+
+/// What one history-bundle request returned: the manifest's app release, and the bundle when the manifest has one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryBundleReport {
+    pub app: Option<AppRelease>,
+    pub bundle: Option<HistoryBundleSync>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HousesSyncReport {
+    /// Whether the houses content changed in this pass (the file was written).
+    pub changed: bool,
+    pub bytes: usize,
+    /// How many of the three houses the file holds (0 to 3).
+    pub houses: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryBundleSync {
+    pub file_name: String,
+    pub bytes: usize,
+    /// Whether the bundle was downloaded in this call (its content changed).
+    pub downloaded: bool,
+}
+
+/// How many houses a houses file holds: the faction tables of the generated file (`    horde = {`, one per house).
+pub fn houses_in_file(bytes: &[u8]) -> usize {
+    let text = String::from_utf8_lossy(bytes);
+    HOUSE_FACTIONS
+        .iter()
+        .filter(|faction| text.contains(&format!("\n    {faction} = {{\n")))
+        .count()
+}
+
+/// Checks downloaded bytes against the sha256 of their manifest entry. A mismatch is logged as a warning with the file
+/// name and the reason, and returned as an error: the caller then writes nothing.
+fn verify_sha(
+    logger: &Logger,
+    trace: &TraceContext,
+    bytes: &[u8],
+    expected: &str,
+    name: &str,
+) -> Result<(), ApiError> {
+    if sha256_hex(bytes) == expected {
+        return Ok(());
+    }
+    logger.warn(
+        "bridge",
+        "checksum_mismatch",
+        trace,
+        0,
+        json!({
+            "file": name,
+            "reason": "sha256 of the download does not match the manifest entry",
+            "bytes": bytes.len(),
+        }),
+    );
+    Err(ApiError::InvalidResponse(format!(
+        "checksum of {name} does not match the manifest"
+    )))
+}
+
+/// Writes `bytes` to `target` through a unique temporary file in the same folder (see `atomic_write`). A failed
+/// write leaves no temporary file behind.
+fn write_atomic(
+    logger: &Logger,
+    trace: &TraceContext,
+    target: &Path,
+    bytes: &[u8],
+    name: &str,
+) -> Result<(), ApiError> {
+    atomic_write(target, bytes, logger, trace)
+        .map_err(|err| ApiError::InvalidResponse(format!("write {name}: {err}")))
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The extras file of the manifest: it belongs to every scope.
+const EXTRAS_NAME: &str = "pricebook_extras.lua";
+
+/// The primary file of a scope: the Blizzard one, else the largest. The extras file is never primary.
+fn primary_candidate<'a>(scope: &[&'a ManifestFile]) -> Option<&'a ManifestFile> {
+    let mut primary: Option<&ManifestFile> = None;
+    for entry in scope
+        .iter()
+        .copied()
+        .filter(|entry| entry.name != EXTRAS_NAME)
+    {
+        let is_better = match primary {
+            None => true,
+            Some(prev) => {
+                let cur_blizz = entry.name.contains("_blizzard_");
+                let prev_blizz = prev.name.contains("_blizzard_");
+                (cur_blizz && !prev_blizz) || (cur_blizz == prev_blizz && entry.size > prev.size)
+            }
+        };
+        if is_better {
+            primary = Some(entry);
+        }
+    }
+    primary
+}
+
+pub fn matches_target(file_name: &str, region: &str, ruleset: &str, faction: &str) -> bool {
+    if file_name == EXTRAS_NAME {
+        return true;
+    }
+    let prefix = if faction.is_empty() {
+        format!("pricebook_{region}_{ruleset}_")
+    } else {
+        format!("pricebook_{region}_{ruleset}_{faction}_")
+    };
+    file_name.starts_with(&prefix) && file_name.ends_with(".lua")
+}
+
+pub fn is_safe_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_file_name_rejects_traversal() {
+        assert!(is_safe_file_name("pricebook_active.lua"));
+        assert!(!is_safe_file_name("../secret.lua"));
+        assert!(!is_safe_file_name("sub/file.lua"));
+        assert!(!is_safe_file_name(""));
+    }
+
+    #[test]
+    fn sha256_hex_matches_known_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn matches_target_filters_by_region_ruleset_faction() {
+        assert!(matches_target(
+            "pricebook_extras.lua",
+            "us",
+            "normal",
+            "alliance"
+        ));
+        assert!(matches_target(
+            "pricebook_us_normal_alliance_blizzard_2_111.lua",
+            "us",
+            "normal",
+            "alliance"
+        ));
+        assert!(!matches_target(
+            "pricebook_us_pvp_alliance_blizzard_1_110.lua",
+            "us",
+            "normal",
+            "alliance"
+        ));
+        assert!(!matches_target(
+            "pricebook_us_normal_horde_blizzard_2_114.lua",
+            "us",
+            "normal",
+            "alliance"
+        ));
+    }
+
+    #[test]
+    fn the_houses_file_and_the_history_bundle_are_not_pricebook_files() {
+        assert!(!matches_target(
+            "pricebook_houses_us_normal.lua",
+            "us",
+            "normal",
+            "horde"
+        ));
+        assert!(!matches_target(
+            "pricebook_history_us_normal_horde.json",
+            "us",
+            "normal",
+            "horde"
+        ));
+        assert!(!matches_target(
+            "pricebook_houses.lua",
+            "us",
+            "normal",
+            "horde"
+        ));
+    }
+
+    #[test]
+    fn houses_are_counted_by_their_faction_tables() {
+        let body = |factions: &[&str]| {
+            let mut text = String::from("local book = {\n  houses = {\n");
+            for faction in factions {
+                text.push_str(&format!(
+                    "    {faction} = {{\n      as_of_date = nil,\n    }},\n"
+                ));
+            }
+            text.push_str("  },\n}\n");
+            text.into_bytes()
+        };
+        assert_eq!(houses_in_file(&body(&[])), 0);
+        assert_eq!(houses_in_file(&body(&["horde"])), 1);
+        assert_eq!(houses_in_file(&body(&["horde", "alliance", "neutral"])), 3);
+        assert_eq!(houses_in_file(b"not a houses file"), 0);
+    }
+
+    #[test]
+    fn a_checksum_that_does_not_match_the_manifest_is_refused() {
+        let logger = Logger::with_writer(Box::new(std::io::sink()));
+        let trace = TraceContext::new();
+        let expected = sha256_hex(b"abc");
+        assert!(verify_sha(&logger, &trace, b"abc", &expected, "file.lua").is_ok());
+        assert!(verify_sha(&logger, &trace, b"abd", &expected, "file.lua").is_err());
+    }
+
+    const MANIFEST_BASE: &str = r#""schema":"agio_vault.manifest","schema_version":1,"updated_at":"2026-12-11T10:00:00Z","files":[]"#;
+
+    #[test]
+    fn manifest_with_app_release_parses_it() {
+        let body = format!(
+            r#"{{{MANIFEST_BASE},"app":{{"version":"0.12.2","notes":"Fixes","pub_date":"2026-12-11T10:00:00Z"}}}}"#
+        );
+        let manifest: ManifestOut = serde_json::from_str(&body).expect("parses");
+        assert_eq!(
+            manifest.app,
+            Some(AppRelease {
+                version: "0.12.2".to_owned(),
+                notes: Some("Fixes".to_owned()),
+                pub_date: Some("2026-12-11T10:00:00Z".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn manifest_without_app_release_parses_with_none() {
+        let body = format!("{{{MANIFEST_BASE}}}");
+        let manifest: ManifestOut = serde_json::from_str(&body).expect("parses");
+        assert_eq!(manifest.app, None);
+    }
+
+    #[test]
+    fn app_release_notes_and_pub_date_are_optional() {
+        let body = format!(r#"{{{MANIFEST_BASE},"app":{{"version":"0.12.2-dev.1"}}}}"#);
+        let manifest: ManifestOut = serde_json::from_str(&body).expect("parses");
+        let app = manifest.app.expect("app present");
+        assert_eq!(app.version, "0.12.2-dev.1");
+        assert_eq!(app.notes, None);
+        assert_eq!(app.pub_date, None);
+    }
+
+    #[test]
+    fn register_body_serializes_without_label_when_none() {
+        let body = LicenseRegisterBody {
+            activation_key: Some("AG-1234-5678-90AB-CDEF"),
+            machine_id: "machine-01",
+            label: None,
+        };
+        let json = serde_json::to_string(&body).expect("serialize");
+        assert!(json.contains("activation_key"));
+        assert!(json.contains("machine_id"));
+        assert!(!json.contains("label"));
+    }
+}
+
+#[cfg(test)]
+mod guest_access_tests {
+    use super::*;
+
+    #[test]
+    fn the_manifest_reads_the_access_block_of_a_guest() {
+        let body = br#"{"schema":"agio_vault.manifest","schema_version":1,"updated_at":"2026-12-23T10:00:00Z","files":[],
+            "access":{"plan":"free","kind":"guest","fetches_limit":2,"fetches_left":1,"last_fetch_at":"2026-12-23T09:00:00Z","next_fetch_at":null}}"#;
+        let manifest: ManifestOut = serde_json::from_slice(body).expect("manifest");
+        assert_eq!(
+            manifest.access,
+            Some(GuestAccess {
+                plan: "free".to_owned(),
+                kind: "guest".to_owned(),
+                fetches_limit: Some(2),
+                fetches_left: Some(1),
+                last_fetch_at: Some("2026-12-23T09:00:00Z".to_owned()),
+                next_fetch_at: None,
+            })
+        );
+    }
+
+    #[test]
+    fn an_older_manifest_without_access_still_reads() {
+        let body = br#"{"schema":"agio_vault.manifest","schema_version":1,"updated_at":"2026-12-23T10:00:00Z","files":[]}"#;
+        let manifest: ManifestOut = serde_json::from_slice(body).expect("manifest");
+        assert_eq!(manifest.access, None);
+    }
+
+    #[test]
+    fn a_key_licence_has_no_fetch_limit() {
+        let body = br#"{"token":"t","device_id":"d","license_id":"l","access":{"plan":"free","kind":"key","fetches_left":null}}"#;
+        let out: LicenseRegisterOut = serde_json::from_slice(body).expect("register");
+        assert_eq!(out.access.and_then(|a| a.fetches_left), None);
+    }
+
+    #[test]
+    fn a_guest_registration_sends_no_activation_key() {
+        let body = LicenseRegisterBody {
+            activation_key: None,
+            machine_id: "synthetic-machine",
+            label: Some("agio-sync"),
+        };
+        let json = serde_json::to_value(&body).expect("json");
+        assert!(json.get("activation_key").is_none());
+        assert_eq!(json["machine_id"], "synthetic-machine");
+    }
+}

@@ -1,0 +1,633 @@
+//! Updates of Agio Sync. A sync pass reads the latest app release from the manifest (`app.version`), and the Vault can
+//! refuse this build (`426 update_required`). Neither opens a dialog. The state is kept here and shown in three places:
+//! a slim message in the main window, an install item in the tray menu, and one OS notification per new version and app
+//! run. The player starts the install from one of them: [`install`] asks the Vault's Tauri updater endpoint for the
+//! installer, downloads and verifies it, installs it and restarts the app. The updater is asked only then, never by a
+//! pass.
+
+use crate::channel;
+use crate::commands::read_settings;
+use crate::endpoint;
+use crate::notify;
+use crate::tray;
+use crate::AppState;
+use agio_sync_core::api::ApiError;
+use agio_sync_core::bridge::{AppRelease, BridgeClient};
+use agio_sync_core::logging::{Logger, TraceContext};
+use serde::Serialize;
+use serde_json::json;
+use std::sync::PoisonError;
+use std::time::Instant;
+use tauri::{AppHandle, Emitter, Manager, Url};
+use tauri_plugin_updater::UpdaterExt;
+
+/// The version of the running app (`Cargo.toml`). The manifest's app release is compared with it.
+pub const RUNNING_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The `error` value the pass report carries when the Vault refuses this build (`426 update_required`).
+pub const UPDATE_REQUIRED_ERROR: &str = "update_required";
+
+/// The event the main window listens to: the update state changed, so it asks for the runtime status again.
+pub const UPDATE_CHANGED_EVENT: &str = "update-changed";
+
+/// The Vault route the Tauri updater calls. Public: the answer is a static JSON or `204` when there is no update.
+const UPDATE_PATH: &str = "/v1/app/update";
+
+/// What the app shows about updates. `None`: nothing. `Available`: a newer prod version is announced. `Required`: the
+/// Vault refuses this build, so prices are paused until it is updated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    None,
+    Available,
+    Required,
+}
+
+/// The status from the facts. A dev build never shows an update. A refused build is `Required`, whatever the manifest
+/// says. Otherwise a newer `latest` version is `Available`.
+pub fn decide_status(is_dev: bool, blocked: bool, latest: Option<&str>, current: &str) -> Status {
+    if is_dev {
+        Status::None
+    } else if blocked {
+        Status::Required
+    } else if latest.is_some_and(|latest| is_newer(latest, current)) {
+        Status::Available
+    } else {
+        Status::None
+    }
+}
+
+/// Whether the one OS notice for the available version is due: the version is available and this app run has not
+/// announced it yet. A new version is announced again.
+pub fn notice_due(status: Status, latest: Option<&str>, notified: Option<&str>) -> bool {
+    status == Status::Available && latest.is_some() && latest != notified
+}
+
+/// The update state of this app run.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct UpdateState {
+    /// The newest version the Vault announced: the manifest's app release, or the version a `426` names.
+    pub latest: Option<String>,
+    /// The Vault refused this build (`426`). Cleared by the first successful pass.
+    pub blocked: bool,
+    /// The version whose OS notice was sent in this app run.
+    pub notified: Option<String>,
+    /// An install is running. One at a time: a double click or the tray and the window at once are refused.
+    pub installing: bool,
+    /// The last install attempt failed. Cleared when the next one starts.
+    pub install_failed: bool,
+}
+
+impl UpdateState {
+    /// Marks an install as running. `false` when one already runs.
+    pub fn begin_install(&mut self) -> bool {
+        if self.installing {
+            return false;
+        }
+        self.installing = true;
+        self.install_failed = false;
+        true
+    }
+
+    /// Marks the install as finished, with its outcome.
+    pub fn end_install(&mut self, failed: bool) {
+        self.installing = false;
+        self.install_failed = failed;
+    }
+}
+
+/// What the window and the tray read: the status, the version it is about, and the install progress.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpdateView {
+    pub status: Status,
+    /// The version to install. Empty when there is no update to show.
+    pub version: Option<String>,
+    pub installing: bool,
+    pub install_failed: bool,
+}
+
+/// The view of a state for a build (dev or prod) running `current`.
+pub fn view_of(update: &UpdateState, is_dev: bool, current: &str) -> UpdateView {
+    let status = decide_status(is_dev, update.blocked, update.latest.as_deref(), current);
+    UpdateView {
+        status,
+        version: match status {
+            Status::None => None,
+            _ => update.latest.clone(),
+        },
+        installing: update.installing,
+        install_failed: update.install_failed && status != Status::None,
+    }
+}
+
+/// The `x.y.z` numbers of a version, or `None` when it is not exactly three numeric parts (pre-release and build
+/// suffixes are not accepted).
+pub fn parse_version(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.split('.');
+    let triple = (
+        numeric_part(parts.next())?,
+        numeric_part(parts.next())?,
+        numeric_part(parts.next())?,
+    );
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(triple)
+}
+
+fn numeric_part(part: Option<&str>) -> Option<u64> {
+    let digits = part?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Whether `latest` is a newer `x.y.z` than `current`. An invalid version on either side is never newer.
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    match (parse_version(latest), parse_version(current)) {
+        (Some(latest), Some(current)) => latest > current,
+        _ => false,
+    }
+}
+
+/// The updater endpoint on the Vault base URL, with the current version left for the updater to fill in.
+pub fn update_url(base: &str) -> String {
+    format!("{base}{UPDATE_PATH}?current={{{{current_version}}}}")
+}
+
+/// A bridge client for the Vault that announces the running version and the channel on manifest requests. Every
+/// bridge client the app creates goes through here.
+/// The Vault client of the app: it sends the running version and channel, and logs every request to the app's log.
+pub fn bridge_client(base: impl Into<String>, logger: &Logger) -> Result<BridgeClient, ApiError> {
+    Ok(BridgeClient::new(base)?
+        .with_app_version(RUNNING_VERSION)
+        .with_channel(channel::CHANNEL)
+        .with_logger(logger.clone()))
+}
+
+/// Runs `f` on the update state. A lock poisoned by a panic still holds plain data, so its value is used.
+fn with_state<T>(app: &AppHandle, f: impl FnOnce(&mut UpdateState) -> T) -> T {
+    let state = app.state::<AppState>();
+    let mut update = state.update.lock().unwrap_or_else(PoisonError::into_inner);
+    f(&mut update)
+}
+
+/// The update state of this app run, as the window and the tray show it.
+pub fn current_view(app: &AppHandle) -> UpdateView {
+    with_state(app, |update| {
+        view_of(update, channel::is_dev(), RUNNING_VERSION)
+    })
+}
+
+/// Called by a bridge pass with the manifest's app release. Records the newest version. Never blocks the caller.
+pub fn on_manifest_release(app: &AppHandle, release: Option<&AppRelease>) {
+    let state = app.state::<AppState>();
+    // Only the prod channel updates itself. A dev build ignores the release the manifest announces.
+    if channel::is_dev() {
+        state.logger.debug(
+            "update",
+            "update_skipped_dev_channel",
+            &TraceContext::new(),
+            0,
+            json!({ "latest": release.map(|release| release.version.as_str()) }),
+        );
+        return;
+    }
+    let latest = release.map(|release| release.version.clone());
+    let status = with_state(app, |update| {
+        update.latest = latest;
+        view_of(update, false, RUNNING_VERSION).status
+    });
+    state.logger.debug(
+        "update",
+        "update_checked",
+        &TraceContext::new(),
+        0,
+        json!({ "status": format!("{status:?}") }),
+    );
+    publish(app);
+}
+
+/// The Vault refused this build (`426 update_required`): the app is blocked until it is updated. The blocked state
+/// notifies once, when it is entered. Dev builds never notify.
+pub fn on_update_required(app: &AppHandle, latest_version: &str) {
+    let entering = with_state(app, |update| {
+        let entering = !update.blocked;
+        update.blocked = true;
+        update.latest = Some(latest_version.to_owned());
+        entering
+    });
+    let state = app.state::<AppState>();
+    state.logger.warn(
+        "update",
+        "update_required",
+        &TraceContext::new(),
+        0,
+        json!({
+            "current": RUNNING_VERSION,
+            "latest": latest_version,
+            "entering": entering,
+            "channel": channel::CHANNEL,
+        }),
+    );
+    if entering && !channel::is_dev() {
+        match read_settings(app) {
+            Ok(settings) => {
+                notify::show(app, &settings, notify::Kind::UpdateRequired);
+            }
+            Err(err) => state.logger.warn(
+                "update",
+                "settings_unreadable",
+                &TraceContext::new(),
+                0,
+                json!({ "error": err }),
+            ),
+        }
+    }
+    publish(app);
+}
+
+/// A successful pass means the Vault accepts this build again: the blocked state ends.
+pub fn clear_blocked(app: &AppHandle) {
+    let was_blocked = with_state(app, |update| std::mem::replace(&mut update.blocked, false));
+    if was_blocked {
+        app.state::<AppState>().logger.info(
+            "update",
+            "update_block_cleared",
+            &TraceContext::new(),
+            0,
+            json!({ "current": RUNNING_VERSION }),
+        );
+        publish(app);
+    }
+}
+
+/// After a change of the state: sends the one notice of a newly available version, redraws the tray and tells the
+/// window to read the state again. Called without the state lock held.
+fn publish(app: &AppHandle) {
+    let notice = with_state(app, |update| {
+        let status = view_of(update, channel::is_dev(), RUNNING_VERSION).status;
+        if notice_due(status, update.latest.as_deref(), update.notified.as_deref()) {
+            update.notified = update.latest.clone();
+            true
+        } else {
+            false
+        }
+    });
+    if notice {
+        match read_settings(app) {
+            Ok(settings) => {
+                notify::show(app, &settings, notify::Kind::UpdateAvailable);
+            }
+            Err(err) => app.state::<AppState>().logger.warn(
+                "update",
+                "settings_unreadable",
+                &TraceContext::new(),
+                0,
+                json!({ "error": err }),
+            ),
+        }
+    }
+    tray::refresh(app);
+    if let Err(err) = app.emit(UPDATE_CHANGED_EVENT, ()) {
+        app.state::<AppState>().logger.warn(
+            "update",
+            "state_event_not_sent",
+            &TraceContext::new(),
+            0,
+            json!({ "error": err.to_string() }),
+        );
+    }
+}
+
+/// Starts the install on its own task, from the tray menu. The outcome is logged and shown in the window.
+pub fn start_install(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // The failure is already logged and shown by `install`; nothing is left to report here.
+        let _ = install(&app).await;
+    });
+}
+
+/// Installs the newest update the Vault offers: asks the updater endpoint, downloads and verifies the installer,
+/// installs it and restarts the app. One install at a time: a call while one runs is refused. A failure is logged,
+/// shown in the window and returned as its text.
+pub async fn install(app: &AppHandle) -> Result<(), String> {
+    let logger = app.state::<AppState>().logger.clone();
+    let trace = TraceContext::new();
+    if channel::is_dev() {
+        logger.warn(
+            "update",
+            "install_refused_dev_channel",
+            &trace,
+            0,
+            json!({}),
+        );
+        return Err("updates are off on the dev channel".to_owned());
+    }
+    if !with_state(app, |update| update.begin_install()) {
+        logger.info("update", "install_already_running", &trace, 0, json!({}));
+        return Err("an install is already running".to_owned());
+    }
+    publish(app);
+    let started = Instant::now();
+    let result = run_install(app, &logger, &trace).await;
+    logger.info(
+        "update",
+        "install_finished",
+        &trace,
+        elapsed_ms(started),
+        json!({ "ok": result.is_ok() }),
+    );
+    with_state(app, |update| update.end_install(result.is_err()));
+    publish(app);
+    result
+}
+
+/// The check and the install of [`install`]. On success the app restarts and this does not return.
+async fn run_install(app: &AppHandle, logger: &Logger, trace: &TraceContext) -> Result<(), String> {
+    let base = match endpoint::server_url() {
+        Ok(base) => base,
+        Err(err) => {
+            return Err(fail(
+                app,
+                logger,
+                trace,
+                "endpoint",
+                &err.to_string(),
+                Instant::now(),
+            ))
+        }
+    };
+    let check_started = Instant::now();
+    logger.info(
+        "update",
+        "update_check_started",
+        trace,
+        0,
+        json!({ "current": RUNNING_VERSION }),
+    );
+    let update = match check(app, &base, trace).await {
+        Ok(Some(update)) => update,
+        Ok(None) => {
+            logger.info(
+                "update",
+                "update_check_done",
+                trace,
+                elapsed_ms(check_started),
+                json!({ "result": "no_update" }),
+            );
+            // The updater has nothing newer: the offer goes away, unless the Vault still refuses this build.
+            with_state(app, |update| {
+                if !update.blocked {
+                    update.latest = None;
+                }
+            });
+            publish(app);
+            return Ok(());
+        }
+        Err(err) => return Err(fail(app, logger, trace, "check", &err, check_started)),
+    };
+    logger.info(
+        "update",
+        "update_check_done",
+        trace,
+        elapsed_ms(check_started),
+        json!({ "result": "update_available", "version": update.version }),
+    );
+
+    let install_started = Instant::now();
+    logger.info(
+        "update",
+        "update_install_started",
+        trace,
+        0,
+        json!({ "version": update.version }),
+    );
+    match update.download_and_install(|_, _| {}, || {}).await {
+        Ok(()) => {
+            // On Windows the updater starts the installer and ends this process itself, so this line is reached on the
+            // other platforms only.
+            logger.info(
+                "update",
+                "update_install_done",
+                trace,
+                elapsed_ms(install_started),
+                json!({ "version": update.version }),
+            );
+            app.restart()
+        }
+        Err(err) => Err(fail(
+            app,
+            logger,
+            trace,
+            "install",
+            &err.to_string(),
+            install_started,
+        )),
+    }
+}
+
+/// Asks the Vault's updater endpoint for the newest installer. `None` when there is no update.
+async fn check(
+    app: &AppHandle,
+    base: &str,
+    trace: &TraceContext,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    let url = Url::parse(&update_url(base)).map_err(|err| err.to_string())?;
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![url])
+        .map_err(|err| err.to_string())?
+        .header("traceparent", trace.traceparent())
+        .map_err(|err| err.to_string())?
+        .build()
+        .map_err(|err| err.to_string())?;
+    updater.check().await.map_err(|err| err.to_string())
+}
+
+/// Logs a failed step with its error and shows the failure notification. Returns the error text for the caller.
+fn fail(
+    app: &AppHandle,
+    logger: &Logger,
+    trace: &TraceContext,
+    stage: &str,
+    error: &str,
+    started: Instant,
+) -> String {
+    logger.error(
+        "update",
+        "update_failed",
+        trace,
+        elapsed_ms(started),
+        json!({ "stage": stage, "error": error }),
+    );
+    match read_settings(app) {
+        Ok(settings) => {
+            notify::show(app, &settings, notify::Kind::UpdateFailed);
+        }
+        Err(err) => logger.warn(
+            "update",
+            "settings_unreadable",
+            trace,
+            0,
+            json!({ "error": err }),
+        ),
+    }
+    error.to_owned()
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newer_means_a_higher_x_y_z() {
+        assert!(is_newer("0.12.2", "0.12.1"));
+        assert!(is_newer("0.13.0", "0.12.9"));
+        assert!(is_newer("1.0.0", "0.99.99"));
+        assert!(!is_newer("0.12.1", "0.12.1"));
+        assert!(!is_newer("0.12.0", "0.12.1"));
+    }
+
+    #[test]
+    fn numbers_are_compared_as_numbers_not_as_text() {
+        assert!(is_newer("0.12.10", "0.12.9"));
+        assert!(!is_newer("0.12.9", "0.12.10"));
+    }
+
+    #[test]
+    fn invalid_versions_are_never_newer() {
+        assert!(!is_newer("", "0.12.1"));
+        assert!(!is_newer("0.12", "0.12.1"));
+        assert!(!is_newer("0.12.1.1", "0.12.1"));
+        assert!(!is_newer("0.12.x", "0.12.1"));
+        assert!(!is_newer("0.12.2-beta.1", "0.12.1"));
+        assert!(!is_newer("v0.12.2", "0.12.1"));
+        assert!(!is_newer("0.12.2", "garbage"));
+        assert!(!is_newer("0.12.2", ""));
+    }
+
+    #[test]
+    fn a_newer_prod_version_is_available() {
+        assert_eq!(
+            decide_status(false, false, Some("0.12.2"), "0.12.1"),
+            Status::Available
+        );
+    }
+
+    #[test]
+    fn the_same_or_an_older_version_is_none() {
+        assert_eq!(
+            decide_status(false, false, Some("0.12.1"), "0.12.1"),
+            Status::None
+        );
+        assert_eq!(
+            decide_status(false, false, Some("0.12.0"), "0.12.1"),
+            Status::None
+        );
+        assert_eq!(decide_status(false, false, None, "0.12.1"), Status::None);
+    }
+
+    #[test]
+    fn a_refused_build_is_required_whatever_the_manifest_says() {
+        assert_eq!(decide_status(false, true, None, "0.12.1"), Status::Required);
+        assert_eq!(
+            decide_status(false, true, Some("0.12.1"), "0.12.1"),
+            Status::Required
+        );
+    }
+
+    #[test]
+    fn a_dev_build_never_shows_an_update() {
+        assert_eq!(
+            decide_status(true, false, Some("0.13.0"), "0.12.1"),
+            Status::None
+        );
+        assert_eq!(
+            decide_status(true, true, Some("0.13.0"), "0.12.1"),
+            Status::None
+        );
+    }
+
+    #[test]
+    fn one_notice_per_available_version_per_run() {
+        // First time the version is available: notify.
+        assert!(notice_due(Status::Available, Some("0.12.2"), None));
+        // Already announced in this run: no second notice.
+        assert!(!notice_due(
+            Status::Available,
+            Some("0.12.2"),
+            Some("0.12.2")
+        ));
+        // A newer version later in the same run: notify once for it.
+        assert!(notice_due(
+            Status::Available,
+            Some("0.12.3"),
+            Some("0.12.2")
+        ));
+    }
+
+    #[test]
+    fn the_available_notice_is_not_due_for_other_states() {
+        assert!(!notice_due(Status::Required, Some("0.12.2"), None));
+        assert!(!notice_due(Status::None, Some("0.12.2"), None));
+        assert!(!notice_due(Status::Available, None, None));
+    }
+
+    #[test]
+    fn the_view_shows_the_version_only_while_there_is_an_update() {
+        let mut state = UpdateState {
+            latest: Some("0.12.2".to_owned()),
+            ..UpdateState::default()
+        };
+        let available = view_of(&state, false, "0.12.1");
+        assert_eq!(available.status, Status::Available);
+        assert_eq!(available.version.as_deref(), Some("0.12.2"));
+
+        state.latest = Some("0.12.1".to_owned());
+        let none = view_of(&state, false, "0.12.1");
+        assert_eq!(none.status, Status::None);
+        assert_eq!(none.version, None);
+    }
+
+    #[test]
+    fn a_failed_install_is_not_shown_without_an_update() {
+        let state = UpdateState {
+            install_failed: true,
+            ..UpdateState::default()
+        };
+        assert!(!view_of(&state, false, "0.12.1").install_failed);
+    }
+
+    #[test]
+    fn one_install_at_a_time() {
+        let mut state = UpdateState::default();
+        assert!(state.begin_install());
+        assert!(!state.begin_install(), "a double click is refused");
+        assert!(state.installing);
+        state.end_install(true);
+        assert!(!state.installing);
+        assert!(state.install_failed);
+        assert!(
+            state.begin_install(),
+            "a new install starts and clears the failure"
+        );
+        assert!(!state.install_failed);
+    }
+
+    #[test]
+    fn update_url_keeps_the_current_version_template_for_the_updater() {
+        let url = update_url("http://127.0.0.1:28185");
+        assert_eq!(
+            url,
+            "http://127.0.0.1:28185/v1/app/update?current={{current_version}}"
+        );
+        assert!(Url::parse(&url).is_ok());
+    }
+}

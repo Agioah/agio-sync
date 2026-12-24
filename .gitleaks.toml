@@ -1,0 +1,14 @@
+# gitleaks configuration, used by `mise run check:secrets`, `mise run check:history` and the pre-commit hook.
+title = "agio-sync"
+
+[extend]
+useDefault = true
+
+# The allowlists match the finding, never the whole line: a real key next to one of these words is still found.
+[[allowlists]]
+description = "Known test fakes, matched in the secret"
+regexes = ['''(?i)synthetic''', '''MH-1234''', '''AG-1234''']
+
+[[allowlists]]
+description = "Generated and lock files: they hold hashes, not credentials"
+paths = ['''(^|/)(node_modules|target|dist|\.wrangler|\.git)(/|$)''', '''(^|/)(pnpm-lock\.yaml|package-lock\.json|Cargo\.lock|go\.sum)$''']
