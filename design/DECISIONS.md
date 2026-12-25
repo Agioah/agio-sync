@@ -1,3 +1,4 @@
 # Design decisions
 
 - **2026-12-24**: the window of Agio Sync changes in the online prototype first; it reaches the app once the owner approves it.
+- **2026-12-25**: a failed sync caused by an addon that is out of date or incomplete says so, and no longer says "no connection". Approved texts: the first run's last step shows "Tu addon Agio está desactualizado. Actualízalo y vuelve a intentarlo." (en: "Your Agio addon is out of date. Update it and try again.") when its first sync fails that way; the title bar pill shows "● Addon desactualizado" (en: "● Addon out of date") while the last sync failed that way, in the first run and in the main window, with the look of the offline pill. Other failures keep their texts. For consistency, not part of that approval, the tray shows the same words in the same case.

@@ -9,6 +9,16 @@
   const state = params.get("state") || "ready";
   const language = params.get("lang") === "en" ? "en" : "es";
   const listeners = {};
+  // The first run: the four steps, and the first sync of the last one.
+  const firstRun = state === "wizard" || state === "wizard-addon";
+  // The error texts of sync_now, as the Rust side returns them (app/src/background.rs, core/src/api.rs, core/src/manifest.rs).
+  const connectionError = "HTTP transport error: sample";
+  const addonError =
+    "addon_version_mismatch:update_addon:installed=sample:required_format=2:supported_max=1";
+  // The error of the last sync in this state, or null: a connection failure, or an addon that is out of date.
+  const addonStates = ["wizard-addon", "failed-addon"];
+  const syncError =
+    state === "failed" ? connectionError : addonStates.includes(state) ? addonError : null;
 
   const settings = {
     version: 1,
@@ -27,7 +37,7 @@
     close_behavior: "minimize_to_tray",
     notify_still_in_tray: true,
     still_in_tray_shown: false,
-    setup_done: state !== "wizard",
+    setup_done: !firstRun,
     notify_new_prices: true,
     notify_sync_problems: true,
     notify_history: true,
@@ -86,20 +96,19 @@
   const runtime = {
     running: true,
     interval_minutes: 30,
-    last:
-      state === "wizard"
-        ? null
-        : {
-            at_utc: iso(start - 12 * 60),
-            ok: state !== "failed",
-            synced: 3,
-            not_modified: 5,
-            error: state === "failed" ? "network" : null,
-            ...(state === "blocked" ? { update_required: "0.13.0" } : {}),
-          },
+    last: firstRun
+      ? null
+      : {
+          at_utc: iso(start - 12 * 60),
+          ok: syncError === null,
+          synced: 3,
+          not_modified: 5,
+          error: syncError,
+          ...(state === "blocked" ? { update_required: "0.13.0" } : {}),
+        },
     next_sync_utc: iso(start + 18 * 60),
-    last_sync_unix: state === "wizard" ? 0 : start - 12 * 60,
-    item_count: state === "wizard" ? 0 : 7279,
+    last_sync_unix: firstRun ? 0 : start - 12 * 60,
+    item_count: firstRun ? 0 : 7279,
     update: {
       status:
         state === "update"
@@ -155,20 +164,21 @@
     },
     sync_now: async () => {
       await wait(1400);
-      const ok = state !== "failed";
+      const ok = syncError === null;
+      const error = syncError;
       runtime.last = {
         at_utc: iso(now()),
         ok,
         synced: 3,
         not_modified: 5,
-        error: ok ? null : "network",
+        error,
       };
       if (ok) {
         runtime.last_sync_unix = now();
         runtime.item_count = 7279;
       }
       runtime.next_sync_utc = iso(now() + 1800);
-      return { ok, error: runtime.last.error, already_running: false };
+      return { ok, error, already_running: false };
     },
     get_app_info: () => ({ name: "Agio Sync", version: window.AGIO_PREVIEW_VERSION }),
     install_update: async () => {
@@ -187,9 +197,9 @@
       runtime.running = false;
     },
     get_activation_status: () => ({
-      activated: state !== "wizard",
+      activated: !firstRun,
       machine_id: "synthetic",
-      device_id: state === "wizard" ? null : "synthetic",
+      device_id: firstRun ? null : "synthetic",
       guest,
     }),
     register_guest: () => ({

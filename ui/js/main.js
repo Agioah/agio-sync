@@ -45,14 +45,22 @@
     return Number.isFinite(at) && Date.now() - at <= CONNECTED_WINDOW_MS;
   }
 
-  /** Builds a segmented control. `onPick` receives the chosen value. */
+  /** The pill text: connected, offline, or the addon when the last failed pass says the addon is the cause. */
+  function titlebarKey(connected) {
+    if (connected) return "titlebar.connected";
+    const last = runtime && runtime.last;
+    return last && !last.ok && isAddonCause(last.error)
+      ? "titlebar.addon_outdated"
+      : "titlebar.offline";
+  }
+
   function renderTitlebar() {
     const pill = el("conn-pill");
     const connected = isConnected();
     const cls = "pill " + (connected ? "ok" : "offline");
     const changed = pill.dataset.ready === "1" && pill.className !== cls;
     pill.className = cls;
-    pill.textContent = t(connected ? "titlebar.connected" : "titlebar.offline");
+    pill.textContent = t(titlebarKey(connected));
     // The pill pulses once when the connection state changes (not on the first paint).
     if (changed) {
       pill.classList.remove("pulse");
@@ -73,6 +81,19 @@
     if (errText.startsWith("addon_version_mismatch:invalid_manifest"))
       return prefix + "invalid_manifest";
     return null;
+  }
+
+  /**
+   * True when the error text of a failed sync says the addon is the cause: it is old, mixed or incomplete, and the
+   * player updates the addon. `update_sync` is the app that is too old for the addon: that is not the addon's fault.
+   */
+  function isAddonCause(errText) {
+    const mismatch = addonMismatchKey(errText, "");
+    return (
+      mismatch === "update_addon" ||
+      mismatch === "mixed_install" ||
+      mismatch === "invalid_manifest"
+    );
   }
 
   function heroTitleKey() {
@@ -564,6 +585,8 @@
   let wizBusy = false;
   /** The first sync of step 4: "idle", "running", "done", "failed", or "elsewhere" (another sync was running). */
   let wizSync = "idle";
+  /** The error text the last failed first sync returned (the codes of `sync_now`), or null. */
+  let wizSyncError = null;
   /** The ruleset picked in step 3 (the needs-ruleset card and the missing pickers share it). */
   let wizRuleset = null;
   /** Region and faction picked in step 3 when the character was not found. */
@@ -835,13 +858,27 @@
     }
   }
 
+  /**
+   * The text of a failed first sync, from the error text of `sync_now`: an addon that is old or incomplete says so
+   * (the player updates the addon), a connection failure keeps the connection text, any other failure the neutral one.
+   */
+  function wizSyncFailureKey(errText) {
+    if (isAddonCause(errText)) return "wizard.sync_failed_addon";
+    if (
+      typeof errText === "string" &&
+      errText.startsWith("HTTP transport error:")
+    )
+      return "wizard.sync_failed";
+    return "error.generic";
+  }
+
   function renderWizardSync() {
     el("wiz-progress").classList.toggle("hidden", wizSync !== "running");
     const key =
       wizSync === "done"
         ? "wizard.sync_done"
         : wizSync === "failed"
-          ? "wizard.sync_failed"
+          ? wizSyncFailureKey(wizSyncError)
           : wizSync === "elsewhere"
             ? "sync.already_running"
             : null;
@@ -966,6 +1003,7 @@
   async function runWizardSync() {
     wizBusy = true;
     wizSync = "running";
+    wizSyncError = null;
     renderWizard();
     try {
       const result = await AgioUI.invoke("sync_now");
@@ -973,6 +1011,7 @@
         wizSync = "elsewhere";
       } else {
         wizSync = result.ok ? "done" : "failed";
+        wizSyncError = result.ok ? null : result.error || null;
       }
     } catch (error) {
       AgioUI.reportError("runWizardSync", error);
