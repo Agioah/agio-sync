@@ -45,14 +45,22 @@
     return Number.isFinite(at) && Date.now() - at <= CONNECTED_WINDOW_MS;
   }
 
-  /** Builds a segmented control. `onPick` receives the chosen value. */
+  /** The pill text: connected, offline, or the addon when the last failed pass says the addon is the cause. */
+  function titlebarKey(connected) {
+    if (connected) return "titlebar.connected";
+    const last = runtime && runtime.last;
+    return last && !last.ok && isAddonCause(last.error)
+      ? "titlebar.addon_outdated"
+      : "titlebar.offline";
+  }
+
   function renderTitlebar() {
     const pill = el("conn-pill");
     const connected = isConnected();
     const cls = "pill " + (connected ? "ok" : "offline");
     const changed = pill.dataset.ready === "1" && pill.className !== cls;
     pill.className = cls;
-    pill.textContent = t(connected ? "titlebar.connected" : "titlebar.offline");
+    pill.textContent = t(titlebarKey(connected));
     // The pill pulses once when the connection state changes (not on the first paint).
     if (changed) {
       pill.classList.remove("pulse");
@@ -73,6 +81,19 @@
     if (errText.startsWith("addon_version_mismatch:invalid_manifest"))
       return prefix + "invalid_manifest";
     return null;
+  }
+
+  /**
+   * True when the error text of a failed sync says the addon is the cause: it is old, mixed or incomplete, and the
+   * player updates the addon. `update_sync` is the app that is too old for the addon: that is not the addon's fault.
+   */
+  function isAddonCause(errText) {
+    const mismatch = addonMismatchKey(errText, "");
+    return (
+      mismatch === "update_addon" ||
+      mismatch === "mixed_install" ||
+      mismatch === "invalid_manifest"
+    );
   }
 
   function heroTitleKey() {
@@ -840,16 +861,9 @@
   /**
    * The text of a failed first sync, from the error text of `sync_now`: an addon that is old or incomplete says so
    * (the player updates the addon), a connection failure keeps the connection text, any other failure the neutral one.
-   * `update_sync` is the app that is too old for the addon: that is not the addon's fault, so it stays neutral here.
    */
   function wizSyncFailureKey(errText) {
-    const mismatch = addonMismatchKey(errText, "");
-    if (
-      mismatch === "update_addon" ||
-      mismatch === "mixed_install" ||
-      mismatch === "invalid_manifest"
-    )
-      return "wizard.sync_failed_addon";
+    if (isAddonCause(errText)) return "wizard.sync_failed_addon";
     if (
       typeof errText === "string" &&
       errText.startsWith("HTTP transport error:")

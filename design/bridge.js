@@ -15,6 +15,10 @@
   const connectionError = "HTTP transport error: sample";
   const addonError =
     "addon_version_mismatch:update_addon:installed=sample:required_format=2:supported_max=1";
+  // The error of the last sync in this state, or null: a connection failure, or an addon that is out of date.
+  const addonStates = ["wizard-addon", "failed-addon"];
+  const syncError =
+    state === "failed" ? connectionError : addonStates.includes(state) ? addonError : null;
 
   const settings = {
     version: 1,
@@ -96,10 +100,10 @@
       ? null
       : {
           at_utc: iso(start - 12 * 60),
-          ok: state !== "failed",
+          ok: syncError === null,
           synced: 3,
           not_modified: 5,
-          error: state === "failed" ? connectionError : null,
+          error: syncError,
           ...(state === "blocked" ? { update_required: "0.13.0" } : {}),
         },
     next_sync_utc: iso(start + 18 * 60),
@@ -160,12 +164,8 @@
     },
     sync_now: async () => {
       await wait(1400);
-      const ok = state !== "failed" && state !== "wizard-addon";
-      const error = ok
-        ? null
-        : state === "wizard-addon"
-          ? addonError
-          : connectionError;
+      const ok = syncError === null;
+      const error = syncError;
       runtime.last = {
         at_utc: iso(now()),
         ok,
