@@ -9,16 +9,13 @@
   const state = params.get("state") || "ready";
   const language = params.get("lang") === "en" ? "en" : "es";
   const listeners = {};
-  // The first run: the four steps, and the first sync of the last one.
-  const firstRun = state === "wizard" || state === "wizard-addon";
-  // The error texts of sync_now, as the Rust side returns them (app/src/background.rs, core/src/api.rs, core/src/manifest.rs).
+  const firstRun = state === "first-run";
+
   const connectionError = "HTTP transport error: sample";
   const addonError =
     "addon_version_mismatch:update_addon:installed=sample:required_format=2:supported_max=1";
-  // The error of the last sync in this state, or null: a connection failure, or an addon that is out of date.
-  const addonStates = ["wizard-addon", "failed-addon"];
   const syncError =
-    state === "failed" ? connectionError : addonStates.includes(state) ? addonError : null;
+    state === "failed" ? connectionError : state === "failed-addon" ? addonError : null;
 
   const settings = {
     version: 1,
@@ -43,7 +40,7 @@
     notify_history: true,
     notify_backup: true,
     share_price_updates: true,
-    share_notice_seen: state !== "share",
+    share_notice_seen: true,
   };
 
   const folder = "D:\\Games\\World of Warcraft\\_forever_\\Interface\\AddOns\\Agio";
@@ -92,10 +89,41 @@
   let detected = { ...(detection[state] || detection.ready), ...addon };
 
   const start = now();
-  const guest = state === "guest";
+  const guest = state === "guest" || state === "first-run";
+  const accountState = {
+    kind: guest ? "guest" : "account",
+    provider: guest ? null : "discord",
+    access: guest
+      ? {
+          fetches_limit: 2,
+          fetches_left: 1,
+          last_fetch_at: iso(start - 2 * 3600),
+          next_fetch_at: iso(start + 6 * 3600),
+          period_seconds: 86400,
+        }
+      : {
+          fetches_limit: 2,
+          fetches_left: 1,
+          last_fetch_at: iso(start - 12 * 60),
+          next_fetch_at: iso(start + 18 * 60),
+          period_seconds: 3600,
+        },
+    link_state:
+      state === "signin-waiting"
+        ? "waiting"
+        : state === "signin-expired"
+          ? "expired"
+          : state === "signin-max-devices"
+            ? "max_devices"
+            : state === "signin-offline"
+              ? "offline"
+              : null,
+    link_code: state === "signin-waiting" ? "ABCD-2345" : null,
+  };
+
   const runtime = {
     running: true,
-    interval_minutes: 30,
+    interval_minutes: guest ? 720 : 30,
     last: firstRun
       ? null
       : {
@@ -106,7 +134,7 @@
           error: syncError,
           ...(state === "blocked" ? { update_required: "0.13.0" } : {}),
         },
-    next_sync_utc: iso(start + 18 * 60),
+    next_sync_utc: iso(start + (guest ? 6 * 3600 : 18 * 60)),
     last_sync_unix: firstRun ? 0 : start - 12 * 60,
     item_count: firstRun ? 0 : 7279,
     update: {
@@ -129,7 +157,7 @@
       : null,
   };
 
-  const backups = [0, 1, 2, 4, 5, 7, 9].map((days, index) => ({
+  const backups = [0, 1, 2, 4].map((days, index) => ({
     file: "Agio-sample-" + index + ".lua",
     utc_day: Math.floor(start / 86400) - days,
     created_unix: start - days * 86400 - 3600,
@@ -163,28 +191,27 @@
       settings.share_notice_seen = true;
     },
     sync_now: async () => {
-      await wait(1400);
+      await wait(900);
       const ok = syncError === null;
-      const error = syncError;
       runtime.last = {
         at_utc: iso(now()),
         ok,
         synced: 3,
         not_modified: 5,
-        error,
+        error: syncError,
       };
       if (ok) {
         runtime.last_sync_unix = now();
         runtime.item_count = 7279;
       }
       runtime.next_sync_utc = iso(now() + 1800);
-      return { ok, error, already_running: false };
+      return { ok, error: syncError, already_running: false };
     },
     get_app_info: () => ({ name: "Agio Sync", version: window.AGIO_PREVIEW_VERSION }),
     install_update: async () => {
       runtime.update.installing = true;
       emit("update-changed");
-      await wait(1800);
+      await wait(1200);
       runtime.update.installing = false;
       runtime.update.install_failed = true;
       emit("update-changed");
@@ -202,18 +229,39 @@
       device_id: firstRun ? null : "synthetic",
       guest,
     }),
-    register_guest: () => ({
-      activated: true,
-      machine_id: "synthetic",
-      device_id: "synthetic",
-      guest: true,
+    register_guest: () => {
+      accountState.kind = "guest";
+      return {
+        activated: true,
+        machine_id: "synthetic",
+        device_id: "synthetic",
+        guest: true,
+      };
+    },
+    activate_license: () => {
+      accountState.kind = "license";
+      return {
+        activated: true,
+        machine_id: "synthetic",
+        device_id: "synthetic",
+        guest: false,
+      };
+    },
+    get_account_status: () => structuredClone(accountState),
+    start_link: () => ({
+      code: "ABCD-2345",
+      url: "https://example.invalid/account?link=ABCD-2345",
+      expires_in: 600,
+      poll_seconds: 3,
     }),
-    activate_license: () => ({
-      activated: true,
-      machine_id: "synthetic",
-      device_id: "synthetic",
-      guest: false,
-    }),
+    poll_link_status: () => ({ state: "pending", access: accountState.access }),
+    cancel_link: () => ({ ok: true }),
+    unlink_account: () => {
+      accountState.kind = "guest";
+      accountState.provider = null;
+      return { ok: true };
+    },
+    open_account_page: () => null,
     get_price_download: () => ({
       range: "30D",
       items: "own",
@@ -251,7 +299,9 @@
     },
   };
   window.AGIO_CHANNEL = "prod";
-  if (state.startsWith("options-")) {
-    window.AGIO_INITIAL_VIEW = { view: "options", tab: state.slice(8) };
+  if (state === "options") {
+    window.AGIO_INITIAL_VIEW = { view: "options" };
+  } else if (state === "signin-choose") {
+    window.AGIO_INITIAL_VIEW = { view: "main", mode: "signin-choose" };
   }
 })();
