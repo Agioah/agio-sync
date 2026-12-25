@@ -834,16 +834,26 @@ fn primary_candidate<'a>(scope: &[&'a ManifestFile]) -> Option<&'a ManifestFile>
     primary
 }
 
+/// Whether a manifest file belongs to the scope of a region, a ruleset and a faction (an empty faction is every house of
+/// the ruleset). The ruleset is a whole segment of the name, so `roleplay` never matches `roleplay_pvp`: after the
+/// ruleset comes the faction, and with no faction one of the known houses (`HOUSE_FACTIONS`) must follow.
 pub fn matches_target(file_name: &str, region: &str, ruleset: &str, faction: &str) -> bool {
     if file_name == EXTRAS_NAME {
         return true;
     }
-    let prefix = if faction.is_empty() {
-        format!("pricebook_{region}_{ruleset}_")
-    } else {
-        format!("pricebook_{region}_{ruleset}_{faction}_")
+    if !file_name.ends_with(".lua") {
+        return false;
+    }
+    let Some(rest) = file_name.strip_prefix(&format!("pricebook_{region}_{ruleset}_")) else {
+        return false;
     };
-    file_name.starts_with(&prefix) && file_name.ends_with(".lua")
+    if faction.is_empty() {
+        HOUSE_FACTIONS
+            .iter()
+            .any(|known| rest.starts_with(&format!("{known}_")))
+    } else {
+        rest.starts_with(&format!("{faction}_"))
+    }
 }
 
 pub fn is_safe_file_name(name: &str) -> bool {
@@ -905,6 +915,75 @@ mod tests {
             "normal",
             "alliance"
         ));
+    }
+
+    #[test]
+    fn roleplay_scope_without_faction_skips_roleplay_pvp_files() {
+        let files = [
+            "pricebook_us_roleplay_horde_blizzard_2_111.lua",
+            "pricebook_us_roleplay_alliance_blizzard_2_111.lua",
+            "pricebook_us_roleplay_pvp_horde_blizzard_2_111.lua",
+            "pricebook_us_roleplay_pvp_neutral_blizzard_2_111.lua",
+        ];
+        let picked: Vec<&str> = files
+            .into_iter()
+            .filter(|name| matches_target(name, "us", "roleplay", ""))
+            .collect();
+        assert_eq!(
+            picked,
+            [
+                "pricebook_us_roleplay_horde_blizzard_2_111.lua",
+                "pricebook_us_roleplay_alliance_blizzard_2_111.lua",
+            ]
+        );
+    }
+
+    #[test]
+    fn roleplay_pvp_scope_without_faction_picks_only_its_own_files() {
+        let files = [
+            "pricebook_us_roleplay_horde_blizzard_2_111.lua",
+            "pricebook_us_roleplay_pvp_horde_blizzard_2_111.lua",
+            "pricebook_us_roleplay_pvp_alliance_blizzard_2_111.lua",
+        ];
+        let picked: Vec<&str> = files
+            .into_iter()
+            .filter(|name| matches_target(name, "us", "roleplay_pvp", ""))
+            .collect();
+        assert_eq!(
+            picked,
+            [
+                "pricebook_us_roleplay_pvp_horde_blizzard_2_111.lua",
+                "pricebook_us_roleplay_pvp_alliance_blizzard_2_111.lua",
+            ]
+        );
+    }
+
+    #[test]
+    fn scope_with_faction_is_unchanged_by_the_ruleset_names() {
+        let roleplay = "pricebook_us_roleplay_horde_blizzard_2_111.lua";
+        let roleplay_pvp = "pricebook_us_roleplay_pvp_horde_blizzard_2_111.lua";
+        assert!(matches_target(roleplay, "us", "roleplay", "horde"));
+        assert!(!matches_target(roleplay_pvp, "us", "roleplay", "horde"));
+        assert!(matches_target(roleplay_pvp, "us", "roleplay_pvp", "horde"));
+        assert!(!matches_target(roleplay, "us", "roleplay_pvp", "horde"));
+        assert!(!matches_target(
+            "pricebook_us_roleplay_pvp_alliance_blizzard_2_111.lua",
+            "us",
+            "roleplay",
+            "horde"
+        ));
+    }
+
+    #[test]
+    fn roleplay_scope_without_faction_matches_nothing_when_only_pvp_files_are_present() {
+        let files = [
+            "pricebook_us_roleplay_pvp_horde_blizzard_2_111.lua",
+            "pricebook_us_roleplay_pvp_alliance_blizzard_2_111.lua",
+            "pricebook_us_roleplay_pvp_neutral_blizzard_2_111.lua",
+        ];
+        assert!(files
+            .iter()
+            .all(|name| !matches_target(name, "us", "roleplay", "")));
     }
 
     #[test]
