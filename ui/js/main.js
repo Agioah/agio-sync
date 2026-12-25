@@ -564,6 +564,8 @@
   let wizBusy = false;
   /** The first sync of step 4: "idle", "running", "done", "failed", or "elsewhere" (another sync was running). */
   let wizSync = "idle";
+  /** The error text the last failed first sync returned (the codes of `sync_now`), or null. */
+  let wizSyncError = null;
   /** The ruleset picked in step 3 (the needs-ruleset card and the missing pickers share it). */
   let wizRuleset = null;
   /** Region and faction picked in step 3 when the character was not found. */
@@ -835,13 +837,34 @@
     }
   }
 
+  /**
+   * The text of a failed first sync, from the error text of `sync_now`: an addon that is old or incomplete says so
+   * (the player updates the addon), a connection failure keeps the connection text, any other failure the neutral one.
+   * `update_sync` is the app that is too old for the addon: that is not the addon's fault, so it stays neutral here.
+   */
+  function wizSyncFailureKey(errText) {
+    const mismatch = addonMismatchKey(errText, "");
+    if (
+      mismatch === "update_addon" ||
+      mismatch === "mixed_install" ||
+      mismatch === "invalid_manifest"
+    )
+      return "wizard.sync_failed_addon";
+    if (
+      typeof errText === "string" &&
+      errText.startsWith("HTTP transport error:")
+    )
+      return "wizard.sync_failed";
+    return "error.generic";
+  }
+
   function renderWizardSync() {
     el("wiz-progress").classList.toggle("hidden", wizSync !== "running");
     const key =
       wizSync === "done"
         ? "wizard.sync_done"
         : wizSync === "failed"
-          ? "wizard.sync_failed"
+          ? wizSyncFailureKey(wizSyncError)
           : wizSync === "elsewhere"
             ? "sync.already_running"
             : null;
@@ -966,6 +989,7 @@
   async function runWizardSync() {
     wizBusy = true;
     wizSync = "running";
+    wizSyncError = null;
     renderWizard();
     try {
       const result = await AgioUI.invoke("sync_now");
@@ -973,6 +997,7 @@
         wizSync = "elsewhere";
       } else {
         wizSync = result.ok ? "done" : "failed";
+        wizSyncError = result.ok ? null : result.error || null;
       }
     } catch (error) {
       AgioUI.reportError("runWizardSync", error);

@@ -219,6 +219,7 @@
   "sync.already_running": "A sync is already running. Wait for it to finish.",
   "wizard.sync_done": "Done. Type /reload in the game to see the prices.",
   "wizard.sync_failed": "The sync did not work. Check your connection and try again.",
+  "wizard.sync_failed_addon": "Your Agio addon is out of date. Update it and try again.",
   "wizard.back": "Back",
   "wizard.next": "Next",
   "wizard.start": "Start",
