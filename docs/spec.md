@@ -31,7 +31,7 @@ The Worker and Agio Vault are a separate, private project.
   1. `POST /v1/link/start` answers a code, `expires_in` and `poll_seconds`. The app opens the account page
      in the default browser with the code (`<account page>?link=<code>`, built from one constant origin; the address the
      Vault names is not used). The browser opens through the shell (`ShellExecuteW`, verb `open`, https only), so Windows
-     picks the default browser and no folder window opens. If it does not open, the waiting screen offers to open it
+     picks the default browser and no folder window opens. The waiting screen always offers to open it
      again with the same code (`reopen_link_browser`), without asking for a new one. The window shows the code, the time
      left and one line on the account. Only one start runs at a time: a second press while one is starting does nothing.
   2. The app polls `GET /v1/link/status` every `poll_seconds`, on its own thread: one request at a time, also while the

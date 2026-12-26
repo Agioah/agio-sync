@@ -41,7 +41,6 @@
   "signin.cancel": "Cancelar",
   "signin.waiting_title": "Confirma en tu navegador",
   "signin.waiting_body": "Si ves este mismo código en agioah.com, pulsa «Conectar esta PC».",
-  "signin.waiting_check": "Comprueba que el código de la página sea este.",
   "signin.expired_title": "Código caducado",
   "signin.expired_body": "Pide uno nuevo y confírmalo en tu navegador.",
   "signin.retry": "Reintentar",

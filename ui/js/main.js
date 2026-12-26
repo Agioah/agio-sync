@@ -17,7 +17,7 @@
   let uiMode = "auto"; // "auto" | "signin-waiting" | "signin-done" | "signin-expired" | "signin-max-devices" | "signin-has-key" | "signin-rate-limited" | "signin-guest-limit" | "signin-refused" | "signin-offline"
   let linkCode = "";
   let linkStarting = false; // a sign in is asking for its code: the sign-in buttons show busy and ignore a second press
-  let browserOpened = true; // false when the browser did not open with the code: the waiting screen offers to open it again
+  let browserOpened = true; // false when the browser did not open with the code: the button that opens it again is then the main one
   let linkEndsAt = 0; // ms; 0 when the time left is not known
   let countdownTimer = null;
   let pollTimer = null;
@@ -166,7 +166,7 @@
       renderCode();
       renderTimeLeft();
       $("panel-signin-waiting").classList.remove("hidden");
-      $("btn-signin-reopen").classList.toggle("hidden", browserOpened);
+      $("btn-signin-reopen").classList.toggle("primary", !browserOpened);
       return;
     }
     if (uiMode === "signin-done") {
