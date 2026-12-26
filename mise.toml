@@ -22,6 +22,10 @@ run = "gitleaks dir . --no-banner --redact --config .gitleaks.toml"
 description = "Scan the whole git history for secrets"
 run = "gitleaks git . --no-banner --redact --config .gitleaks.toml"
 
+[tasks."check:commands"]
+description = "Every command the window calls is registered in the app and answered by the design prototype"
+run = ["node scripts/check-commands.mjs", "node --test scripts/check-commands.test.mjs"]
+
 [tasks."check:rust"]
 description = "Format-check and clippy lint (warnings as errors) of the core and the app"
 run = ["cargo fmt --all --check", "cargo clippy --workspace --all-targets --locked -- -D warnings"]
@@ -52,4 +56,4 @@ run = "node scripts/design-build.mjs"
 
 [tasks.check]
 description = "Every check"
-depends = ["check:rust", "test", "design:build", "check:privacy", "check:secrets"]
+depends = ["check:rust", "check:commands", "test", "design:build", "check:privacy", "check:secrets"]

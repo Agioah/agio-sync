@@ -14,22 +14,62 @@ The Worker and Agio Vault are a separate, private project.
 
 - **Guest by default.** A PC with no token registers by itself as a guest: the app calls `POST /v1/register`
   with its machine id and no key, and the Worker gives it a guest licence (see the api spec, Guest mode). No key is needed to
-  start. The token is stored like any token, and `activation.json` marks it as a guest token (`guest: true`). The PC
+  start. The token is stored like any token, and `activation.json` marks it as a guest token (`guest: true`; `account: true` once linked, see Account link). The PC
   contacts nobody before the player acts: the welcome step registers it when the player presses "Empezar" (command
   `register_guest`), the first contact with the Vault. The welcome line says "Without a key you can update prices a few
   times a day"; the exact number, the Vault's `fetches_limit`, is in the main window. A failed registration keeps the
   player on the welcome step with the network message.
 - **Optional key.** The Options > General card takes an activation key. Activating a key moves the PC to that licence: the
   new token replaces the guest token, and the guest device stays unused in its own licence. The owner generates the
-  keys. There is no login screen, no account and no password yet; sign-in is a later step.
-- **Guest limits.** The Worker allows 2 price fetches in any rolling 24 hours per guest (api spec). The app keeps the
-  access block of each manifest and register answer:
+  keys.
+- **Account link (sign in).** The window's sign-in links this PC to a player's account on the website, which asks for the
+  Discord or Google sign-in; the app never sees a password and names no provider (the Vault's status carries none). The
+  app has no sign-in choice screen: every sign-in button starts the same flow. The flow, with the device's token as the
+  bearer on every route (the api spec, Device link):
+  0. A PC with no token registers first as a guest (`ensure_guest_token`). The registration runs under the same gate as
+     the sync pass, so the two never register twice and neither loses the token. A key device is never replaced.
+  1. `POST /v1/link/start` answers a code, `expires_in` and `poll_seconds`. The app opens the account page
+     in the default browser with the code (`<account page>?link=<code>`, built from one constant origin; the address the
+     Vault names is not used). The browser opens through the shell (`ShellExecuteW`, verb `open`, https only), so Windows
+     picks the default browser and no folder window opens. The waiting screen always offers to open it
+     again with the same code (`reopen_link_browser`), without asking for a new one. The window shows the code, the time
+     left and one line on the account. Only one start runs at a time: a second press while one is starting does nothing.
+  2. The app polls `GET /v1/link/status` every `poll_seconds`, on its own thread: one request at a time, also while the
+     window is hidden. The window reads the state with `poll_link_status` and never asks the Vault itself. The poll stops at
+     the code's expiry, when the player cancels, when a new code starts, or when the state is no longer `pending`.
+  3. `linked`: `activation.json` gets `account: true`, the window shows the account, and the fetch limits come from the
+     Vault's `access` block (2 fetches in any rolling hour, the account window). `expired` and `offline` (three failed polls
+     in a row, or the start failed) are the window's problem screens. A refused start or registration has its own screen:
+     `max_devices_reached` (the "manage my PCs" screen), `has_key` (this PC already has a key), `rate_limited` (wait a
+     minute), `guest_limit` (the guest limit of the PC or of its address: the app waits), `update_required` (the update
+     screen) and `refused` (any other refusal of the Vault, for example a banned device). A failure to reach the Vault is
+     `offline`. A status of `max_devices_reached` ends the sign in the same way. A state the app does not know is treated as
+     `pending` and logged.
+  4. `POST /v1/link/unlink` moves the PC back to a guest licence: the flag is cleared and the window returns to the visitor
+     state. The guest state of the last answer is dropped until the next pass reads the Vault again. A PC the Vault no
+     longer has (`403 device_revoked`, or `401` on unlink) gets the same local result, and it is logged.
+  The Vault's answer decides the flag too: a manifest whose `access.kind` is `account` (or `guest`) sets it at the next pass.
+  A PC removed on the account page (`403 device_revoked` on the status, the manifest or a file) is shown as signed out at
+  that answer, and a sign in that waits ends there.
+  A linked PC is never registered again as a new guest, even when its token cannot be read.
+- **Server address and transport.** A release build talks to an `https://` address only (`AGIO_VAULT_URL`, the developer
+  override and the CLI are checked the same way: plain `http://` is allowed only for a loopback address in a debug
+  build). The clients follow a redirect only to the same scheme, host and port, at most three; any other redirect is an
+  error, so a token is never sent to another address. Every body read from the Vault is capped: 8 MiB for the manifest,
+  64 MiB for a data answer or file (pricebooks, history, extras, history bundles, downloads, also after gzip), 1 MiB for
+  the other JSON answers and for error bodies. A longer body is refused with an error and nothing is written.
+- **File names from the manifest** are written as files directly in the output folder only: letters, digits, `.`, `_`
+  and `-`, at most 128 characters, no `..`, no leading or trailing dot, and no Windows device name (`CON`, `NUL`,
+  `COM1`... with or without an extension). Any other name stops the pass before a byte is written.
+- **Guest limits.** The Worker allows 2 price fetches in any rolling 24 hours per guest, and 2 in any rolling hour per
+  linked account (api spec). The app keeps the access block of each manifest, register and link answer:
   - A `429 guest_limit_reached` (or `guest_ip_limit_reached` when the PC cannot register) is not an error. The prices
     already written stay, nothing is retried before the time the Vault gives (`next_fetch_at`, or `Retry-After`), and the
     pass reports `fetch_wait_until`.
   - The manifest is read first, so a pass that finds nothing new downloads nothing and uses no fetch.
   - An automatic pass (every 30 minutes) waits 12 hours after the last fetch, so the two fetches of a day are spread. "Sync now"
-    may use what is left at any time.
+    may use what is left at any time. A linked account has no such spacing: its window (2 fetches in an hour) is the
+    Vault's rule, and the 30-minute passes fit in it. The same `next_fetch_at` and `429` rules apply to it.
   - The history bundle of a guest is downloaded only after a pass that synced new prices, in the same fetch window.
   - The main window shows a guest line with the fetches left and the next automatic update. A key licence has no line.
     One fetch left reads in the singular ("te queda 1 de 2"; "1 of 2 price updates left").
@@ -292,6 +332,23 @@ The Worker refuses data to outdated prod apps after a grace period (the Worker's
 - **Old versions.** Versions 0.12.1 and older have no update support. After the gate they only show a sync error and need a
   manual install of the current installer.
 - **Logs.** `update_required` is logged at `info` with `app_version`, `latest_version` and `app_channel`. No token is logged.
+
+## Languages
+
+- **Single list.** The app ships ten languages from `app/src/i18n.rs` (`LANGUAGES`): `es`, `en`, `de`, `fr`, `it`, `pt`,
+  `ru`, `ko`, `zh-cn` and `zh-tw`. The window (`ui/js/common.js`, `options.js`, `main.js`), the tray (`tray.rs`),
+  notifications (`notify.rs`) and restore results read the same `ui/locales/<code>.json` files. The window receives the
+  active code, BCP 47 tag and choice list from `get_language`.
+- **Automatic default.** A first run (no settings file) stores `language: "auto"`, which resolves from the Windows
+  display language (`GetUserDefaultUILanguage`): Taiwan, Hong Kong, Macao and neutral Hant (`0x7C04`) map to `zh-tw`;
+  other Chinese maps to `zh-cn`; any Portuguese maps to `pt`; any unsupported language maps to `en`. An existing saved
+  choice (including `es` or `en`) is kept.
+- **Fallback and logging.** An unknown stored code or a locale file that fails to parse falls back to English (`en`) and
+  logs an error (`language_unknown` or `locale_invalid`).
+- **Options and live updates.** Options offers a native `<select>` with Automatic first, then each language by its own
+  name. Saving a change emits `language-changed` and refreshes the tray immediately; notifications read the active
+  language when shown. Dates and relative times use `Intl.RelativeTimeFormat` and `toLocaleString` with `<html lang>`.
+  System font fallbacks cover `zh-CN`, `zh-TW` and `ko` (`word-break: keep-all`).
 
 ## App icon
 

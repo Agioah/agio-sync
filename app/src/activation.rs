@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
@@ -48,6 +49,7 @@ impl ActivationError {
             ApiError::HttpStatus { .. }
             | ApiError::InvalidResponse(_)
             | ApiError::AddonMismatch(_)
+            | ApiError::TooLarge { .. }
             | ApiError::GuestLimit { .. } => Self::Server,
             ApiError::Transport(_) => Self::Network,
             ApiError::Local(_) => Self::Storage,
@@ -72,6 +74,9 @@ pub struct ActivationState {
     /// The token is a guest token (no key): see `ensure_guest_token`. Absent in older state files, so `false`.
     #[serde(default)]
     pub guest: bool,
+    /// The guest token is linked to a player's account (see `link`). Absent in older state files, so `false`.
+    #[serde(default)]
+    pub account: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,6 +133,10 @@ fn lenient_state(raw: &[u8]) -> Option<ActivationState> {
         license_id: text("license_id").map(str::to_owned),
         guest: value
             .get("guest")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        account: value
+            .get("account")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
     })
@@ -236,6 +245,7 @@ fn create_machine_id(
         device_id: None,
         license_id: None,
         guest: false,
+        account: false,
     };
     write_state(path, &state).map_err(|err| {
         logger.error(
@@ -464,22 +474,7 @@ pub fn load_token(app: &AppHandle) -> Option<String> {
         }
     };
     if stored.legacy {
-        match write_secret(&path, &stored.plain) {
-            Ok(()) => logger.info(
-                "activation",
-                "token_fallback_protected",
-                &trace,
-                0,
-                serde_json::json!({}),
-            ),
-            Err(err) => logger.warn(
-                "activation",
-                "token_fallback_not_protected",
-                &trace,
-                0,
-                serde_json::json!({ "error": err }),
-            ),
-        }
+        settle_legacy_fallback(&path, &stored.plain, write_secret, &logger, &trace);
     }
     let token = match String::from_utf8(stored.plain) {
         Ok(token) => token,
@@ -496,6 +491,42 @@ pub fn load_token(app: &AppHandle) -> Option<String> {
     };
     let trimmed = token.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Makes a plain-text fallback token protected, as an older build left it. When DPAPI refuses, the plain file is removed:
+/// a token never stays in clear on disk. The token is still used for this run, and the failure is logged.
+fn settle_legacy_fallback(
+    path: &Path,
+    plain: &[u8],
+    protect: impl Fn(&Path, &[u8]) -> Result<(), String>,
+    logger: &Logger,
+    trace: &TraceContext,
+) {
+    match protect(path, plain) {
+        Ok(()) => logger.info(
+            "activation",
+            "token_fallback_protected",
+            trace,
+            0,
+            serde_json::json!({}),
+        ),
+        Err(err) => match fs::remove_file(path) {
+            Ok(()) => logger.error(
+                "activation",
+                "token_fallback_plain_removed",
+                trace,
+                0,
+                serde_json::json!({ "error": err }),
+            ),
+            Err(remove) => logger.error(
+                "activation",
+                "token_fallback_plain_not_removed",
+                trace,
+                0,
+                serde_json::json!({ "error": err, "remove_error": remove.to_string() }),
+            ),
+        },
+    }
 }
 
 /// The device id in the state file, when the file can be read.
@@ -553,6 +584,65 @@ pub fn get_activation_status(app: AppHandle) -> Result<ActivationStatusOut, Stri
     })
 }
 
+/// The state file, when it can be read and is well formed. `None` before the first activation and when it is damaged.
+fn read_state_file(app: &AppHandle) -> Option<ActivationState> {
+    let path = state_path(app).ok()?;
+    fs::read(path).ok().and_then(|raw| parse_state(&raw))
+}
+
+/// Whether the stored state marks the token as linked to an account. `false` when the state cannot be read.
+pub fn read_account_flag(app: &AppHandle) -> bool {
+    read_state_file(app).is_some_and(|state| state.account)
+}
+
+/// What the window calls this PC's licence: `account` (linked to a player's account), `guest` (no key, the default) or
+/// `license` (an activation key). A PC with no readable state is a guest.
+pub fn access_kind(app: &AppHandle) -> &'static str {
+    match read_state_file(app) {
+        Some(state) if state.account => "account",
+        Some(state) if !state.guest && state.device_id.is_some() => "license",
+        _ => "guest",
+    }
+}
+
+/// Writes the linked-account flag of the state file, when it differs. The Vault's answer decides it: a link made or
+/// undone on the website is seen at the next pass. A state file that cannot be read or written is logged, not replaced.
+pub fn record_account(app: &AppHandle, account: bool) {
+    let logger = logger_of(app);
+    let trace = TraceContext::new();
+    let Some(mut state) = read_state_file(app) else {
+        logger.warn(
+            "activation",
+            "account_flag_not_recorded",
+            &trace,
+            0,
+            serde_json::json!({ "reason": "state_unreadable" }),
+        );
+        return;
+    };
+    if state.account == account {
+        return;
+    }
+    state.account = account;
+    let written = state_path(app).and_then(|path| write_state(&path, &state));
+    match written {
+        Ok(()) => logger.info(
+            "activation",
+            "account_flag_recorded",
+            &trace,
+            0,
+            serde_json::json!({ "account": account }),
+        ),
+        Err(err) => logger.error(
+            "activation",
+            "account_flag_not_saved",
+            &trace,
+            0,
+            serde_json::json!({ "error": err }),
+        ),
+    }
+}
+
 /// Whether the stored state marks the token as a guest token. `false` when the state cannot be read (logged).
 pub fn read_guest_flag(app: &AppHandle) -> bool {
     let Ok(path) = state_path(app) else {
@@ -570,6 +660,25 @@ fn guest_may_register_again(device_stored: bool, stored_guest: bool) -> bool {
     !device_stored || stored_guest
 }
 
+/// Serialises every guest registration of the app: the sync pass and the sign in both register through
+/// `ensure_guest_token`, so a PC that starts both at once registers once and keeps the token it got.
+static REGISTRATION: Mutex<()> = Mutex::new(());
+
+/// Runs `register` only when `holds_token` says the PC has no token yet, with `gate` held for both. Returns `Ok(None)`
+/// when a token was already there, and `Ok(Some(_))` with the result of `register` otherwise. Every caller that needs a
+/// token goes through here, so two of them cannot both register.
+pub fn register_once<T>(
+    gate: &Mutex<()>,
+    holds_token: impl FnOnce() -> bool,
+    register: impl FnOnce() -> Result<T, ApiError>,
+) -> Result<Option<T>, ApiError> {
+    let _guard = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    if holds_token() {
+        return Ok(None);
+    }
+    register().map(Some)
+}
+
 /// Registers this PC as a guest when it holds no token, so the app works with no activation key. A PC that already
 /// holds a token keeps it and returns `Ok(None)`. Returns the access block of a new guest registration. A refused
 /// registration is the `ApiError` of the Vault; a local failure is `ApiError::Local`, and the log holds the detail.
@@ -577,14 +686,22 @@ pub fn ensure_guest_token(
     app: &AppHandle,
     logger: &Logger,
 ) -> Result<Option<GuestAccess>, ApiError> {
-    if load_token(app).is_some() {
-        return Ok(None);
-    }
+    register_once(
+        &REGISTRATION,
+        || load_token(app).is_some(),
+        || register_new_guest(app, logger),
+    )
+    .map(Option::flatten)
+}
+
+/// The registration itself, with the gate already held by `ensure_guest_token`.
+fn register_new_guest(app: &AppHandle, logger: &Logger) -> Result<Option<GuestAccess>, ApiError> {
     let trace = TraceContext::new();
     // A stored device whose token cannot be read (logged by `load_token`) is only registered again when it is a guest:
     // the Vault recovers a guest device by its machine id. A key device keeps its token, so nothing is registered.
     let device_stored = read_device_id(app).is_some();
-    let recovering_guest = device_stored && read_guest_flag(app);
+    // A linked account keeps its device row on the Vault: it is never registered again as a new guest.
+    let recovering_guest = device_stored && read_guest_flag(app) && !read_account_flag(app);
     if !guest_may_register_again(device_stored, recovering_guest) {
         logger.error(
             "activation",
@@ -629,6 +746,7 @@ pub fn ensure_guest_token(
         device_id: Some(registered.device_id),
         license_id: Some(registered.license_id),
         guest: true,
+        account: false,
     };
     let state_file = state_path(app).map_err(|err| local("state_path_unavailable", err))?;
     write_state(&state_file, &state).map_err(|err| local("activation_state_not_saved", err))?;
@@ -785,6 +903,7 @@ fn activate(
         device_id: Some(res.device_id.clone()),
         license_id: Some(res.license_id),
         guest: false,
+        account: false,
     };
     let state_file = state_path(app).map_err(|err| {
         logger.error(
@@ -835,6 +954,100 @@ mod tests {
                     .is_some_and(|n| n.starts_with(DAMAGED_COPY_PREFIX))
             })
             .collect()
+    }
+
+    #[test]
+    fn a_plain_fallback_token_is_protected_or_removed_never_left_in_clear() {
+        let dir = fresh_dir("activation-legacy");
+        fs::create_dir_all(&dir).expect("creates folder");
+        let path = dir.join(TOKEN_FALLBACK_FILENAME);
+        let plain = b"synthetic-legacy-token";
+
+        // Protected: the file is handed to the protector and kept.
+        fs::write(&path, plain).expect("writes legacy");
+        let logs = LogCapture::default();
+        settle_legacy_fallback(
+            &path,
+            plain,
+            |_, _| Ok(()),
+            &logs.logger(),
+            &TraceContext::new(),
+        );
+        assert!(path.is_file(), "a protected file is kept");
+        assert!(logs.text().contains("token_fallback_protected"));
+
+        // Refused: the plain file goes, and the log says so without the token.
+        let logs = LogCapture::default();
+        settle_legacy_fallback(
+            &path,
+            plain,
+            |_, _| Err("CryptProtectData failed (os error 5)".to_owned()),
+            &logs.logger(),
+            &TraceContext::new(),
+        );
+        assert!(!path.exists(), "the plain token is removed");
+        let text = logs.text();
+        assert!(text.contains("token_fallback_plain_removed"), "{text}");
+        assert!(
+            !text.contains("synthetic-legacy-token"),
+            "the token is never logged"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_registrations_register_once_and_every_caller_keeps_the_token() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        let gate = Arc::new(Mutex::new(()));
+        let has_token = Arc::new(AtomicBool::new(false));
+        let registrations = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let (gate, has_token, registrations) =
+                    (gate.clone(), has_token.clone(), registrations.clone());
+                std::thread::spawn(move || {
+                    register_once(
+                        &gate,
+                        || has_token.load(Ordering::SeqCst),
+                        || {
+                            registrations.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(30));
+                            has_token.store(true, Ordering::SeqCst);
+                            Ok::<_, ApiError>("token")
+                        },
+                    )
+                })
+            })
+            .collect();
+        let outcomes: Vec<_> = handles
+            .into_iter()
+            .map(|h| h.join().expect("the thread finishes"))
+            .collect();
+        assert_eq!(
+            registrations.load(Ordering::SeqCst),
+            1,
+            "one registration for all callers"
+        );
+        assert_eq!(
+            outcomes.iter().filter(|o| matches!(o, Ok(Some(_)))).count(),
+            1
+        );
+        assert_eq!(outcomes.iter().filter(|o| matches!(o, Ok(None))).count(), 5);
+    }
+
+    #[test]
+    fn a_refused_registration_leaves_no_token_and_the_next_caller_registers() {
+        let gate = Mutex::new(());
+        let refused = register_once(
+            &gate,
+            || false,
+            || Err::<&str, _>(ApiError::Transport("down".to_owned())),
+        );
+        assert!(refused.is_err());
+        let next = register_once(&gate, || false, || Ok::<_, ApiError>("token"));
+        assert_eq!(next.expect("registers"), Some("token"));
     }
 
     #[test]

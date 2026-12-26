@@ -8,7 +8,8 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
 /// Wait between two automatic fetches of a guest. The two fetches of a day are spread over the day, so the first
-/// automatic pass does not use both; "Sync now" may use whatever is left at any time.
+/// automatic pass does not use both; "Sync now" may use whatever is left at any time. A linked account has no such
+/// spacing: its window (two fetches an hour) is the Vault's rule, and the 30-minute automatic passes fit in it.
 pub fn automatic_spacing() -> Duration {
     Duration::hours(12)
 }
@@ -28,6 +29,10 @@ pub struct GuestState {
     pub last_fetch_at: Option<DateTime<Utc>>,
     /// The time the Vault names for the next fetch, when it refused one.
     pub next_fetch_at: Option<DateTime<Utc>>,
+    /// The length of the window of `fetches_limit`, in seconds, as the Vault says it.
+    pub period_seconds: Option<u64>,
+    /// A linked account (its window is the Vault's), not a guest. See `automatic_spacing`.
+    pub account: bool,
 }
 
 /// What the main window shows of a guest: the fetches left and when the next automatic update may happen.
@@ -45,17 +50,22 @@ fn parse_time(text: Option<&str>) -> Option<DateTime<Utc>> {
         .map(|time| time.with_timezone(&Utc))
 }
 
-/// The guest state of an access block. `None` for an activation key (no fetch limit) and for an answer without access.
+/// The fetch state of an access block: a guest or a linked account. `None` for an activation key (no fetch limit) and
+/// for an answer without access.
 pub fn state_from_access(access: Option<&GuestAccess>) -> Option<GuestState> {
     let access = access?;
-    if access.kind != "guest" {
-        return None;
-    }
+    let account = match access.kind.as_str() {
+        "guest" => false,
+        "account" => true,
+        _ => return None,
+    };
     Some(GuestState {
         fetches_limit: access.fetches_limit,
         fetches_left: access.fetches_left,
         last_fetch_at: parse_time(access.last_fetch_at.as_deref()),
         next_fetch_at: parse_time(access.next_fetch_at.as_deref()),
+        period_seconds: access.period_seconds,
+        account,
     })
 }
 
@@ -74,12 +84,12 @@ pub fn limit_wait(
     }
 }
 
-/// The state after the Vault refused a fetch: none left, until the time of the refusal. The limit of the day is kept
-/// from the state before the refusal, since a refusal does not say it.
+/// The state after the Vault refused a fetch: none left, until the time of the refusal. The limit, its window and the
+/// kind of licence are kept from the state before the refusal, since a refusal does not say them.
 pub fn state_after_limit(
     now: DateTime<Utc>,
     err: &ApiError,
-    fetches_limit: Option<u32>,
+    previous: Option<&GuestState>,
 ) -> Option<GuestState> {
     match err {
         ApiError::GuestLimit {
@@ -87,10 +97,12 @@ pub fn state_after_limit(
             retry_after_secs,
             ..
         } => Some(GuestState {
-            fetches_limit,
+            fetches_limit: previous.and_then(|state| state.fetches_limit),
             fetches_left: Some(0),
             last_fetch_at: None,
             next_fetch_at: Some(limit_wait(now, next_fetch_at.as_deref(), *retry_after_secs)),
+            period_seconds: previous.and_then(|state| state.period_seconds),
+            account: previous.is_some_and(|state| state.account),
         }),
         _ => None,
     }
@@ -106,7 +118,7 @@ pub fn wait_until(
     if let Some(next) = state.next_fetch_at.filter(|next| *next > now) {
         return Some(next);
     }
-    if automatic {
+    if automatic && !state.account {
         if let Some(due) = state.last_fetch_at.map(|last| last + automatic_spacing()) {
             if due > now {
                 return Some(due);
@@ -132,6 +144,18 @@ impl GuestView {
 mod tests {
     use super::*;
 
+    /// The state a guest had before a refusal: two fetches a day, one left.
+    fn previous() -> GuestState {
+        GuestState {
+            fetches_limit: Some(2),
+            fetches_left: Some(1),
+            last_fetch_at: Some(at(8, 0)),
+            next_fetch_at: None,
+            period_seconds: Some(86_400),
+            account: false,
+        }
+    }
+
     fn at(hour: u32, minute: u32) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(&format!("2026-12-23T{hour:02}:{minute:02}:00Z"))
             .expect("time")
@@ -146,6 +170,7 @@ mod tests {
             fetches_left,
             last_fetch_at: Some("2026-12-23T08:00:00Z".to_owned()),
             next_fetch_at: next.map(str::to_owned),
+            period_seconds: None,
         }
     }
 
@@ -183,9 +208,60 @@ mod tests {
             fetches_left: Some(1),
             last_fetch_at: Some(at(8, 0)),
             next_fetch_at: None,
+            period_seconds: None,
+            account: false,
         };
         assert_eq!(wait_until(at(9, 0), &state, true), Some(at(20, 0)));
         assert_eq!(wait_until(at(20, 0), &state, true), None);
+    }
+
+    #[test]
+    fn a_linked_account_reads_its_hourly_window_and_is_not_spaced() {
+        let state = state_from_access(Some(&GuestAccess {
+            plan: "free".to_owned(),
+            kind: "account".to_owned(),
+            fetches_limit: Some(2),
+            fetches_left: Some(1),
+            last_fetch_at: Some("2026-12-23T08:00:00Z".to_owned()),
+            next_fetch_at: None,
+            period_seconds: Some(3600),
+        }))
+        .expect("account state");
+        assert!(state.account);
+        assert_eq!(state.period_seconds, Some(3600));
+        assert_eq!(wait_until(at(8, 30), &state, true), None);
+    }
+
+    #[test]
+    fn a_guest_answer_has_the_daily_window_and_the_spacing() {
+        let state = state_from_access(Some(&GuestAccess {
+            plan: "free".to_owned(),
+            kind: "guest".to_owned(),
+            fetches_limit: Some(2),
+            fetches_left: Some(1),
+            last_fetch_at: Some("2026-12-23T08:00:00Z".to_owned()),
+            next_fetch_at: None,
+            period_seconds: Some(86_400),
+        }))
+        .expect("guest state");
+        assert!(!state.account);
+        assert_eq!(state.period_seconds, Some(86_400));
+        assert_eq!(wait_until(at(9, 0), &state, true), Some(at(20, 0)));
+    }
+
+    #[test]
+    fn a_limit_keeps_the_account_kind_and_its_window() {
+        let mut account = previous();
+        account.account = true;
+        account.period_seconds = Some(3600);
+        let limit = ApiError::GuestLimit {
+            code: "limit_reached".to_owned(),
+            next_fetch_at: Some("2026-12-23T10:00:00Z".to_owned()),
+            retry_after_secs: None,
+        };
+        let state = state_after_limit(at(9, 0), &limit, Some(&account)).expect("limit state");
+        assert!(state.account);
+        assert_eq!(state.period_seconds, Some(3600));
     }
 
     #[test]
@@ -195,6 +271,8 @@ mod tests {
             fetches_left: Some(1),
             last_fetch_at: Some(at(8, 0)),
             next_fetch_at: None,
+            period_seconds: None,
+            account: false,
         };
         assert_eq!(wait_until(at(9, 0), &state, false), None);
     }
@@ -206,6 +284,8 @@ mod tests {
             fetches_left: Some(0),
             last_fetch_at: None,
             next_fetch_at: Some(at(23, 0)),
+            period_seconds: None,
+            account: false,
         };
         assert_eq!(wait_until(at(22, 0), &state, false), Some(at(23, 0)));
         assert_eq!(wait_until(at(23, 0), &state, false), None);
@@ -218,7 +298,7 @@ mod tests {
             next_fetch_at: Some("2026-12-24T08:00:00Z".to_owned()),
             retry_after_secs: Some(60),
         };
-        let state = state_after_limit(at(9, 0), &named, Some(2)).expect("limit state");
+        let state = state_after_limit(at(9, 0), &named, Some(&previous())).expect("limit state");
         assert_eq!(state.fetches_left, Some(0));
         assert_eq!(
             state.next_fetch_at,
@@ -234,7 +314,8 @@ mod tests {
             next_fetch_at: None,
             retry_after_secs: Some(3600),
         };
-        let state = state_after_limit(at(9, 0), &retry_only, Some(2)).expect("limit state");
+        let state =
+            state_after_limit(at(9, 0), &retry_only, Some(&previous())).expect("limit state");
         assert_eq!(state.next_fetch_at, Some(at(10, 0)));
     }
 
@@ -244,7 +325,7 @@ mod tests {
             state_after_limit(
                 at(9, 0),
                 &ApiError::Transport("timeout".to_owned()),
-                Some(2)
+                Some(&previous())
             ),
             None
         );
@@ -281,6 +362,8 @@ mod tests {
             fetches_left: Some(1),
             last_fetch_at: Some(at(8, 0)),
             next_fetch_at: None,
+            period_seconds: None,
+            account: false,
         };
         let view = GuestView::from_state(&state, at(9, 0));
         assert_eq!(view.fetches_left, Some(1));

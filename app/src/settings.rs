@@ -31,30 +31,6 @@ pub enum SettingsError {
     Write(String),
 }
 
-/// The language of a first run: Spanish when the Windows UI language is Spanish (any Spanish locale), English otherwise.
-pub fn language_for_lang_id(lang_id: u16) -> &'static str {
-    // The primary language is the low 10 bits of a LANGID; LANG_SPANISH is 0x0A.
-    const LANG_SPANISH: u16 = 0x0A;
-    if lang_id & 0x3FF == LANG_SPANISH {
-        "es"
-    } else {
-        "en"
-    }
-}
-
-/// The Windows UI language for a first run, as `es` or `en`.
-#[cfg(windows)]
-pub fn windows_ui_language() -> &'static str {
-    // SAFETY: GetUserDefaultUILanguage takes no arguments and only reads the user profile.
-    let lang_id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-    language_for_lang_id(lang_id)
-}
-
-#[cfg(not(windows))]
-pub fn windows_ui_language() -> &'static str {
-    "en"
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseBehavior {
@@ -174,9 +150,9 @@ impl AppSettings {
         match fs::read_to_string(path) {
             Ok(raw) => Self::from_json_str(&raw),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok((
-                // First run: the language follows Windows; every other default is in `Default`.
+                // First run: the language follows Windows at each start; every other default is in `Default`.
                 Self {
-                    language: windows_ui_language().to_owned(),
+                    language: crate::i18n::AUTO.to_owned(),
                     ..Self::default()
                 },
                 MigrationReport {
@@ -212,7 +188,8 @@ fn migrate_v1(map: &Map<String, Value>) -> (AppSettings, MigrationReport) {
         settings.output_dir = output.to_owned();
     }
     if let Some(language) = map.get("language").and_then(Value::as_str) {
-        if language == "en" || language == "es" {
+        // Kept as stored: `auto`, a shipped code, or a code this build does not know (read as English, and logged).
+        if !language.trim().is_empty() {
             settings.language = language.to_owned();
         }
     }
@@ -378,37 +355,10 @@ mod tests {
         let path = std::env::temp_dir().join("agio-test-no-such-settings-file.json");
         let (settings, _) = AppSettings::load(&path).expect("defaults");
         let expected = AppSettings {
-            language: windows_ui_language().to_owned(),
+            language: crate::i18n::AUTO.to_owned(),
             ..AppSettings::default()
         };
         assert_eq!(settings, expected);
-    }
-}
-
-#[cfg(test)]
-mod language_tests {
-    use super::*;
-
-    #[test]
-    fn every_spanish_locale_maps_to_spanish() {
-        assert_eq!(language_for_lang_id(0x0C0A), "es"); // es-ES
-        assert_eq!(language_for_lang_id(0x080A), "es"); // es-MX
-        assert_eq!(language_for_lang_id(0x2C0A), "es"); // es-AR
-    }
-
-    #[test]
-    fn anything_else_maps_to_english() {
-        assert_eq!(language_for_lang_id(0x0409), "en"); // en-US
-        assert_eq!(language_for_lang_id(0x0C0C), "en"); // fr-CA
-        assert_eq!(language_for_lang_id(0x0407), "en"); // de-DE
-        assert_eq!(language_for_lang_id(0), "en");
-    }
-
-    #[test]
-    fn a_first_run_takes_the_language_from_windows() {
-        let path = std::env::temp_dir().join("agio-test-first-run-no-such-file.json");
-        let (settings, _) = AppSettings::load(&path).expect("defaults");
-        assert_eq!(settings.language, windows_ui_language());
     }
 
     #[test]
@@ -424,5 +374,13 @@ mod language_tests {
             AppSettings::from_json_str(r#"{"version": 2, "share_price_updates": false}"#)
                 .expect("parse disabled");
         assert!(!disabled.share_price_updates);
+    }
+
+    #[test]
+    fn a_language_this_build_does_not_know_is_kept_as_stored_for_the_english_fallback() {
+        let (settings, _) = AppSettings::from_json_str(r#"{"language":"xx"}"#).expect("parses");
+        assert_eq!(settings.language, "xx");
+        let (auto, _) = AppSettings::from_json_str(r#"{"language":"auto"}"#).expect("parses");
+        assert_eq!(auto.language, crate::i18n::AUTO);
     }
 }

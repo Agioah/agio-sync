@@ -14,6 +14,7 @@ mod history_pass;
 mod history_wanted;
 mod i18n;
 mod instance;
+mod link;
 mod logs;
 mod luatable;
 mod main_window;
@@ -69,6 +70,8 @@ pub struct AppState {
     pub share: Mutex<share_pass::ShareMemory>,
     /// The update state of this run: the newest version announced, a refused build, and the install in progress.
     pub update: Mutex<update::UpdateState>,
+    /// The sign in of this run (see `link`): its memory and the gate of its requests to the Vault.
+    pub link: link::LinkShared,
 }
 
 impl device::AuthFailure for SyncError {
@@ -132,7 +135,19 @@ fn announce_already_open(app: &AppHandle, autostart: bool) {
         return;
     }
     let language = match commands::read_settings(app) {
-        Ok(settings) => settings.language,
+        Ok(settings) => match i18n::resolve(&settings.language, i18n::windows_language()) {
+            Some(code) => code.to_owned(),
+            None => {
+                logger.error(
+                    "i18n",
+                    "language_unknown",
+                    &trace,
+                    0,
+                    serde_json::json!({ "setting": settings.language, "fallback": i18n::FALLBACK }),
+                );
+                i18n::FALLBACK.to_owned()
+            }
+        },
         Err(err) => {
             logger.warn(
                 "app",
@@ -311,6 +326,7 @@ pub fn run() {
                 download_choice: Mutex::new(std::collections::HashMap::new()),
                 share: Mutex::new(share_pass::ShareMemory::default()),
                 update: Mutex::new(update::UpdateState::default()),
+                link: link::LinkShared::default(),
             });
             let settings = commands::load_settings(app.handle().clone())?;
             if let Err(message) =
@@ -361,9 +377,17 @@ pub fn run() {
             commands::pick_addon_folder,
             commands::wow_running,
             commands::report_ui_error,
+            commands::get_language,
             activation::get_activation_status,
             activation::activate_license,
-            activation::register_guest
+            activation::register_guest,
+            link::start_link,
+            link::poll_link_status,
+            link::cancel_link,
+            link::get_account_status,
+            link::unlink_account,
+            link::open_account_page,
+            link::reopen_link_browser
         ])
         .build(tauri::generate_context!())
         .expect("error while building Agio Sync desktop application")

@@ -4,19 +4,19 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Agio Sync: prototipo</title>
-    <meta name="claude:search" content="Clickable design prototype of Agio Sync, a desktop app. It runs the app's own window with sample data; a menu chooses the state (ready, first run, no addon found, update, options) and the language. Dark window with a light accent." />
+    <meta name="claude:search" content="Clickable prototype of the Agio Sync desktop window, with sample data. Choose a screen, a window size and a language: main view, first run, sign in with Discord or Google, errors and options. Dark window with copper accents." />
     <style>
-      :root { color-scheme: dark; --bg: #0b0c10; --card: #1a1d25; --line: #343949; --text: #e8eaf0; --muted: #a2a8b8; --accent: #f0b84a; }
+      :root { color-scheme: dark; --bg: #0c0f16; --card: #161b26; --line: #ffffff1c; --text: #f2f3f7; --muted: #bfc5d2; --accent: #dca77f; }
       * { box-sizing: border-box; min-width: 0; }
       body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
-      header { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 20px; padding: 16px; max-width: 1312px; margin: auto; }
-      h1 { margin: 0 auto 0 0; font-size: 22px; line-height: 1.2; }
-      h1 small { display: block; margin-top: 4px; color: var(--muted); font-size: 14px; font-weight: 400; }
-      label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
-      select { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; font-size: 16px; }
-      select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-      main { padding: 0 16px 32px; overflow-x: auto; }
-      iframe { display: block; margin: auto; border: 0; border-radius: 8px; box-shadow: 0 18px 60px #000; background: #12141a; }
+      header { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 20px; padding: 16px; max-width: 1120px; margin: auto; }
+      h1 { margin: 0 auto 0 0; font-size: 20px; line-height: 1.2; }
+      h1 small { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; font-weight: 400; }
+      label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+      select { min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--text); font: inherit; font-size: 14px; }
+      select:focus-visible { outline: 2px solid #f0b43c; outline-offset: 2px; }
+      main { padding: 8px 16px 32px; overflow-x: auto; }
+      iframe { display: block; margin: auto; border: 0; border-radius: 8px; box-shadow: 0 18px 60px #000a; background: #10141d; }
     </style>
   </head>
   <body>
@@ -24,9 +24,13 @@
       <h1>Agio Sync <span id="version"></span><small id="note"></small></h1>
       <label><span id="label-state"></span><select id="state"></select></label>
       <label><span id="label-size"></span>
-        <select id="size"><option value="900x640">900 × 640</option><option value="760x600">760 × 600</option><option value="1280x860">1280 × 860</option></select>
+        <select id="size">
+          <option value="460x560">460 × 560</option>
+          <option value="420x520">420 × 520</option>
+          <option value="540x640">540 × 640</option>
+        </select>
       </label>
-      <label><span id="label-lang"></span><select id="lang"><option value="es">Español</option><option value="en">English</option></select></label>
+      <label><span id="label-lang"></span><select id="lang"><option value="es">Español</option><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="pt">Português</option><option value="ru">Русский</option><option value="ko">한국어</option><option value="zh-cn">简体中文</option><option value="zh-tw">繁體中文</option></select></label>
     </header>
     <main id="stage"></main>
     <script src="version.js"></script>
@@ -34,40 +38,75 @@
       {
         const TEXT = {
           es: {
-            note: "La ventana real de la app, con datos de ejemplo.",
+            note: "La ventana compacta de la app, con datos de ejemplo.",
             state: "Pantalla", size: "Tamaño", lang: "Idioma",
             states: {
-              ready: "Todo al día", wizard: "Primer uso", "wizard-addon": "Primer uso: addon desactualizado", missing: "Addon no encontrado", ruleset: "Falta elegir el reino",
-              manual: "Casa elegida a mano", guest: "Sin clave (invitado)", share: "Aviso de compartir precios",
-              failed: "Error al sincronizar", "failed-addon": "Error al sincronizar: addon desactualizado", update: "Actualización disponible", blocked: "Versión caducada",
-              restore: "Datos perdidos, con copia", "options-general": "Opciones: General", "options-window": "Opciones: Ventana",
-              "options-auction": "Opciones: Casa de subastas", "options-notifications": "Opciones: Avisos", "options-backups": "Opciones: Copias",
+              ready: "Conectado y al día",
+              guest: "Sin cuenta (invitado)",
+              "first-run": "Primer uso",
+              "signin-browser-failed": "Iniciar sesión: el navegador no abre",
+              "signin-guest-limit": "Iniciar sesión: límite de consultas",
+              "signin-refused": "Iniciar sesión: no permitido",
+              "signin-waiting": "Iniciar sesión: código",
+              "signin-done": "Iniciar sesión: conectado",
+              "signin-expired": "Código caducado",
+              "signin-max-devices": "Dos equipos vinculados",
+              "signin-has-key": "Iniciar sesión: ya tiene licencia",
+              "signin-rate-limited": "Iniciar sesión: demasiados intentos",
+              "signin-offline": "Iniciar sesión: sin conexión",
+              missing: "Addon no encontrado",
+              ruleset: "Falta elegir el reino",
+              manual: "Casa manual",
+              failed: "Error: sin conexión",
+              "failed-addon": "Error: addon desactualizado",
+              update: "Actualización disponible",
+              blocked: "Versión caducada",
+              restore: "Datos vacíos, con copia",
+              options: "Opciones",
             },
           },
           en: {
-            note: "The app's real window, with sample data.",
+            note: "The compact app window, with sample data.",
             state: "Screen", size: "Size", lang: "Language",
             states: {
-              ready: "Up to date", wizard: "First run", "wizard-addon": "First run: addon out of date", missing: "Addon not found", ruleset: "Ruleset to choose",
-              manual: "House chosen by hand", guest: "No key (guest)", share: "Price sharing notice",
-              failed: "Sync error", "failed-addon": "Sync error: addon out of date", update: "Update available", blocked: "Version expired",
-              restore: "Data lost, with a backup", "options-general": "Options: General", "options-window": "Options: Window",
-              "options-auction": "Options: Auction house", "options-notifications": "Options: Notifications", "options-backups": "Options: Backups",
+              ready: "Signed in and up to date",
+              guest: "No account (guest)",
+              "first-run": "First run",
+              "signin-browser-failed": "Sign in: browser does not open",
+              "signin-guest-limit": "Sign in: request limit",
+              "signin-refused": "Sign in: refused",
+              "signin-waiting": "Sign in: match code",
+              "signin-done": "Sign in: linked",
+              "signin-expired": "Code expired",
+              "signin-max-devices": "Two PCs already linked",
+              "signin-has-key": "Sign in: already has a licence",
+              "signin-rate-limited": "Sign in: too many attempts",
+              "signin-offline": "Sign in: no connection",
+              missing: "Addon not found",
+              ruleset: "Ruleset to choose",
+              manual: "Manual house",
+              failed: "Error: no connection",
+              "failed-addon": "Error: addon out of date",
+              update: "Update available",
+              blocked: "Version expired",
+              restore: "Data empty, with backup",
+              options: "Options",
             },
           },
         };
         const $ = (id) => document.getElementById(id);
         const wanted = location.hash.slice(1);
         const fill = () => {
-          const text = TEXT[$("lang").value];
+          // The prototype's own labels are Spanish and English; the other languages show the English labels here. The
+          // window itself is in the language of the selector.
+          const text = { ...TEXT.en, ...(TEXT[$("lang").value] || {}) };
           const state = $("state").value || (text.states[wanted] ? wanted : "ready");
-          document.documentElement.lang = $("lang").value;
+          document.documentElement.lang = { "zh-cn": "zh-CN", "zh-tw": "zh-TW" }[$("lang").value] || $("lang").value;
           $("note").textContent = text.note;
           for (const key of ["state", "size", "lang"]) $("label-" + key).textContent = text[key];
           $("state").replaceChildren(...Object.entries(text.states).map(([value, label]) => new Option(label, value)));
           $("state").value = state;
         };
-        // A new frame each time: the window starts again in the chosen state, as when the app opens.
         const show = () => {
           const [width, height] = $("size").value.split("x");
           const frame = document.createElement("iframe");
