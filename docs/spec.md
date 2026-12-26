@@ -34,11 +34,25 @@ The Worker and Agio Vault are a separate, private project.
   3. `linked`: `activation.json` gets `account: true`, the window shows the account, and the fetch limits come from the
      Vault's `access` block (2 fetches in any rolling hour, the account window). `expired` and `offline` (three failed polls
      in a row, or the start failed) are the window's problem screens. A refused start with `max_devices_reached` shows the
-     "manage my PCs" screen.
+     "manage my PCs" screen; `has_key` (this PC already has a key) and `rate_limited` (wait a minute) have their own short
+     screens. A status of `max_devices_reached` ends the sign in the same way. A state the app does not know is treated as
+     `pending` and logged.
   4. `POST /v1/link/unlink` moves the PC back to a guest licence: the flag is cleared and the window returns to the visitor
-     state. The guest state of the last answer is dropped until the next pass reads the Vault again.
+     state. The guest state of the last answer is dropped until the next pass reads the Vault again. A PC the Vault no
+     longer has (`403 device_revoked`, or `401` on unlink) gets the same local result, and it is logged.
   The Vault's answer decides the flag too: a manifest whose `access.kind` is `account` (or `guest`) sets it at the next pass.
+  A PC removed on the account page (`403 device_revoked` on the status, the manifest or a file) is shown as signed out at
+  that answer, and a sign in that waits ends there.
   A linked PC is never registered again as a new guest, even when its token cannot be read.
+- **Server address and transport.** A release build talks to an `https://` address only (`AGIO_VAULT_URL`, the developer
+  override and the CLI are checked the same way: plain `http://` is allowed only for a loopback address in a debug
+  build). The clients follow a redirect only to the same scheme, host and port, at most three; any other redirect is an
+  error, so a token is never sent to another address. Every body read from the Vault is capped: 8 MiB for the manifest,
+  64 MiB for a data answer or file (pricebooks, history, extras, history bundles, downloads, also after gzip), 1 MiB for
+  the other JSON answers and for error bodies. A longer body is refused with an error and nothing is written.
+- **File names from the manifest** are written as files directly in the output folder only: letters, digits, `.`, `_`
+  and `-`, at most 128 characters, no `..`, no leading or trailing dot, and no Windows device name (`CON`, `NUL`,
+  `COM1`... with or without an extension). Any other name stops the pass before a byte is written.
 - **Guest limits.** The Worker allows 2 price fetches in any rolling 24 hours per guest, and 2 in any rolling hour per
   linked account (api spec). The app keeps the access block of each manifest, register and link answer:
   - A `429 guest_limit_reached` (or `guest_ip_limit_reached` when the PC cannot register) is not an error. The prices

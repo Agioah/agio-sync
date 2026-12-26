@@ -1,6 +1,7 @@
 use crate::api::{map_http_error_with, ApiError};
 use crate::download_choice::HouseChoice;
 use crate::history_bundle::history_bundle_file_name;
+use crate::http::{self, MAX_DATA_BYTES, MAX_JSON_BYTES, MAX_MANIFEST_BYTES};
 use crate::layout::{AddonFile, OutputLayout};
 use crate::logging::{Logger, TraceContext};
 use crate::writer::{
@@ -106,13 +107,13 @@ pub struct BridgeClient {
 impl BridgeClient {
     /// A client that logs to stdout. The app passes its own logger with [`BridgeClient::with_logger`].
     pub fn new(base_url: impl Into<String>) -> Result<Self, ApiError> {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(30))
+        let base_url = base_url.into().trim_end_matches('/').to_string();
+        let http = http::vault_client_builder(&base_url, Duration::from_secs(30))?
             .build()
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
         Ok(Self {
             http,
-            base_url: base_url.into().trim_end_matches('/').to_string(),
+            base_url,
             app_version: None,
             channel: None,
             logger: Logger::stdout(),
@@ -203,7 +204,7 @@ impl BridgeClient {
         if let Some(token) = current_token.map(str::trim).filter(|t| !t.is_empty()) {
             request = request.header(AUTHORIZATION, format!("Bearer {token}"));
         }
-        let bytes = self.send(request, "register", trace)?;
+        let bytes = self.send(request, "register", trace, MAX_JSON_BYTES)?;
         serde_json::from_slice::<LicenseRegisterOut>(&bytes)
             .map_err(|err| ApiError::InvalidResponse(err.to_string()))
     }
@@ -231,7 +232,7 @@ impl BridgeClient {
         if let Some(channel) = &self.channel {
             request = request.header(CHANNEL_HEADER, channel);
         }
-        let bytes = self.send(request, "manifest", trace)?;
+        let bytes = self.send(request, "manifest", trace, MAX_MANIFEST_BYTES)?;
         serde_json::from_slice::<ManifestOut>(&bytes)
             .map_err(|err| ApiError::InvalidResponse(err.to_string()))
     }
@@ -265,7 +266,7 @@ impl BridgeClient {
             .get(&url)
             .header(AUTHORIZATION, format!("Bearer {token}"))
             .header(MACHINE_ID_HEADER, machine_id);
-        self.send(request, "download", trace)
+        self.send(request, "download", trace, MAX_DATA_BYTES)
     }
 
     /// Downloads every file of the manifest whose content changed into `output_dir`, each checked against its sha256.
@@ -394,6 +395,18 @@ impl BridgeClient {
         // their checksum says (see `store_addon_format`).
         let stale_from = self.stale_addon_format(output_dir, trace);
         let mut refreshed: Vec<&str> = Vec::new();
+
+        // Every name of the manifest is checked before the first write: one bad name stops the whole pass.
+        if let Some(bad) = manifest
+            .files
+            .iter()
+            .find(|entry| !is_safe_file_name(&entry.name))
+        {
+            return Err(ApiError::InvalidResponse(format!(
+                "unsafe file name in manifest: {}",
+                bad.name
+            )));
+        }
 
         let houses_name = houses_file_name(region, ruleset);
         let mut report = BridgeSyncReport {
@@ -666,41 +679,49 @@ impl BridgeClient {
         })
     }
 
-    /// Sends one bridge request with its `traceparent` and returns the body of a success. The request is logged with its
-    /// operation, status and duration; a failure is logged as well. The token and the URL never reach a log.
+    /// Sends one bridge request with its `traceparent` and returns the body of a success, at most `limit` bytes. The
+    /// request is logged with its operation, status and duration; a failure is logged as well, with its reason (a body
+    /// over the limit included). The token and the URL never reach a log.
     fn send(
         &self,
         request: RequestBuilder,
         operation: &str,
         trace: &TraceContext,
+        limit: u64,
     ) -> Result<Vec<u8>, ApiError> {
         let started = Instant::now();
-        let outcome = request
+        let outcome = match request
             .header(TRACEPARENT_HEADER, trace.traceparent())
             .send()
-            .and_then(|resp| {
+        {
+            Ok(mut resp) => {
                 let status = resp.status();
                 let retry_after = resp
                     .headers()
                     .get(reqwest::header::RETRY_AFTER)
                     .and_then(|value| value.to_str().ok())
                     .and_then(|value| value.trim().parse::<u64>().ok());
-                resp.bytes()
-                    .map(|bytes| (status, bytes.to_vec(), retry_after))
-            });
+                let body = if status.is_success() {
+                    http::read_limited(&mut resp, limit)
+                } else {
+                    Ok(http::read_error_body(&mut resp))
+                };
+                body.map(|body| (status, body, retry_after))
+            }
+            Err(err) => Err(ApiError::Transport(err.without_url().to_string())),
+        };
         let duration_ms = elapsed_ms(started);
         let (status, body, retry_after) = match outcome {
             Ok(done) => done,
             Err(err) => {
-                let message = err.without_url().to_string();
                 self.logger.error(
                     "bridge",
                     "request_failed",
                     trace,
                     duration_ms,
-                    json!({ "operation": operation, "error": message }),
+                    json!({ "operation": operation, "error": err.to_string() }),
                 );
-                return Err(ApiError::Transport(message));
+                return Err(err);
             }
         };
         if status.is_success() {
@@ -709,7 +730,7 @@ impl BridgeClient {
                 "request_done",
                 trace,
                 duration_ms,
-                json!({ "operation": operation, "status": status.as_u16() }),
+                json!({ "operation": operation, "status": status.as_u16(), "bytes": body.len() }),
             );
             return Ok(body);
         }
@@ -859,12 +880,39 @@ pub fn matches_target(file_name: &str, region: &str, ruleset: &str, faction: &st
     }
 }
 
+/// The longest file name the bridge takes from the manifest.
+const MAX_FILE_NAME_LEN: usize = 128;
+
+/// Whether a manifest file name can be written as a file directly in the output folder. Only letters, digits, `.`, `_`
+/// and `-` pass; no `..`, no leading or trailing dot, and no Windows device name (`CON`, `NUL`, `COM1`... with or without
+/// an extension). A drive, a folder or a UNC path cannot pass, since it needs a separator or a colon.
 pub fn is_safe_file_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.contains("..")
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+    if name.is_empty() || name.len() > MAX_FILE_NAME_LEN || name.contains("..") {
+        return false;
+    }
+    if name.starts_with('.') || name.ends_with('.') {
+        return false;
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or_default();
+    !is_reserved_windows_name(stem)
+}
+
+/// The device names Windows keeps for itself: they name a device, not a file, whatever their extension.
+fn is_reserved_windows_name(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
+    }
+    let number = upper
+        .strip_prefix("COM")
+        .or_else(|| upper.strip_prefix("LPT"));
+    number.is_some_and(|digit| digit.len() == 1 && digit.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -882,6 +930,55 @@ mod tests {
         assert!(!is_safe_file_name("../secret.lua"));
         assert!(!is_safe_file_name("sub/file.lua"));
         assert!(!is_safe_file_name(""));
+    }
+
+    #[test]
+    fn a_manifest_name_cannot_leave_the_output_folder_by_any_form() {
+        // A drive, a rooted path, a UNC path and a folder all need a colon or a separator: refused.
+        for name in [
+            "C:evil.lua",
+            "C:\\Windows\\evil.lua",
+            "\\\\server\\share\\evil.lua",
+            "/etc/evil.lua",
+            "sub\\evil.lua",
+            "..\\evil.lua",
+            ".",
+            "..",
+            ".hidden.lua",
+            "pricebook.lua.",
+            "pricebook.lua ",
+        ] {
+            assert!(!is_safe_file_name(name), "{name:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn a_windows_device_name_is_refused_with_or_without_an_extension() {
+        for name in [
+            "CON", "con", "PRN", "AUX", "NUL", "CON.lua", "nul.json", "COM1", "com9.lua", "LPT1",
+            "lpt5.txt",
+        ] {
+            assert!(!is_safe_file_name(name), "{name:?} must be refused");
+        }
+        // Names that only start like a device are ordinary files.
+        for name in [
+            "CONSOLE.lua",
+            "COM10.lua",
+            "NULLABLE.lua",
+            "pricebook_us_normal_horde_blizzard_2_111.lua",
+        ] {
+            assert!(is_safe_file_name(name), "{name:?} must pass");
+        }
+    }
+
+    #[test]
+    fn a_name_longer_than_the_limit_is_refused() {
+        let long = format!("{}.lua", "a".repeat(MAX_FILE_NAME_LEN));
+        assert!(!is_safe_file_name(&long));
+        assert!(is_safe_file_name(&format!(
+            "{}.lua",
+            "a".repeat(MAX_FILE_NAME_LEN - 4)
+        )));
     }
 
     #[test]

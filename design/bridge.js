@@ -251,9 +251,13 @@
       };
     },
     get_account_status: () => structuredClone(accountState),
+    // The two refusals of a start have their own screens: this PC has a key, or the Vault asks to wait a minute.
     start_link: ({ provider }) => {
       polls = 0;
       linking = provider;
+      if (state === "signin-has-key" || state === "signin-rate-limited") {
+        return { code: null, expires_in: null, poll_seconds: null, error: state === "signin-has-key" ? "has_key" : "rate_limited" };
+      }
       return {
         code: "ABCD-2345",
         expires_in: 600,
@@ -317,7 +321,7 @@
   window.AGIO_CHANNEL = "prod";
   if (state === "options") {
     window.AGIO_INITIAL_VIEW = { view: "options" };
-  } else if (state === "signin-choose" || state === "signin-done") {
+  } else if (["signin-choose", "signin-done", "signin-has-key", "signin-rate-limited"].includes(state)) {
     window.AGIO_INITIAL_VIEW = { view: "main", mode: state };
   }
 })();

@@ -1,4 +1,5 @@
 use crate::config::SecretToken;
+use crate::http::{self, MAX_DATA_BYTES, MAX_JSON_BYTES};
 use crate::logging::TraceContext;
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT_ENCODING, AUTHORIZATION, ETAG, IF_NONE_MATCH};
@@ -206,6 +207,11 @@ pub enum ApiError {
 
     #[error("invalid JSON response: {0}")]
     InvalidResponse(String),
+
+    /// The Vault's answer, or the data it sent, is longer than the app reads (see `http::MAX_*_BYTES`). Nothing from it is
+    /// used, and nothing is written.
+    #[error("response is larger than {limit} bytes")]
+    TooLarge { limit: u64 },
 }
 
 impl ApiError {
@@ -219,8 +225,14 @@ impl ApiError {
             Self::Transport(_)
             | Self::InvalidResponse(_)
             | Self::AddonMismatch(_)
+            | Self::TooLarge { .. }
             | Self::Local(_) => None,
         }
+    }
+
+    /// The Vault removed this device (`403 device_revoked`): the PC is not linked to anything any more.
+    pub fn is_device_revoked(&self) -> bool {
+        self.status_code() == Some(403) && self.error_code() == Some(crate::link::DEVICE_REVOKED)
     }
 
     pub fn error_code(&self) -> Option<&str> {
@@ -233,6 +245,7 @@ impl ApiError {
             Self::Transport(_)
             | Self::InvalidResponse(_)
             | Self::AddonMismatch(_)
+            | Self::TooLarge { .. }
             | Self::Local(_) => None,
         }
     }
@@ -246,14 +259,14 @@ pub struct PricebookClient {
 
 impl PricebookClient {
     pub fn new(base_url: impl Into<String>, token: SecretToken) -> Result<Self, ApiError> {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(60))
+        let base_url = base_url.into();
+        let http = http::vault_client_builder(&base_url, Duration::from_secs(60))?
             .gzip(true)
             .build()
             .map_err(|err| ApiError::Transport(err.to_string()))?;
         Ok(Self {
             http,
-            base_url: base_url.into(),
+            base_url,
             token,
         })
     }
@@ -267,7 +280,7 @@ impl PricebookClient {
         let url = format!("{}/v1/exports/houses", self.base_url);
         let auth_value = format!("Bearer {}", self.token.expose());
 
-        let response = self
+        let mut response = self
             .http
             .get(&url)
             .query(&[("region", region), ("ruleset", ruleset)])
@@ -277,13 +290,11 @@ impl PricebookClient {
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
 
         let status = response.status();
-        let body = response
-            .bytes()
-            .map_err(|err| ApiError::Transport(err.to_string()))?;
-
         if !status.is_success() {
+            let body = http::read_error_body(&mut response);
             return Err(map_http_error(status, &body));
         }
+        let body = http::read_limited(&mut response, MAX_JSON_BYTES)?;
 
         serde_json::from_slice::<Vec<HouseOut>>(&body)
             .map_err(|err| ApiError::InvalidResponse(err.to_string()))
@@ -320,7 +331,7 @@ impl PricebookClient {
             request = request.header(IF_NONE_MATCH, etag);
         }
 
-        let response = request
+        let mut response = request
             .send()
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
 
@@ -335,13 +346,11 @@ impl PricebookClient {
             return Ok(PricebookFetch::NotModified { etag });
         }
 
-        let body = response
-            .bytes()
-            .map_err(|err| ApiError::Transport(err.to_string()))?;
-
         if !status.is_success() {
+            let body = http::read_error_body(&mut response);
             return Err(map_http_error(status, &body));
         }
+        let body = http::read_limited(&mut response, MAX_DATA_BYTES)?;
 
         let parsed = serde_json::from_slice::<PricebookOut>(&body)
             .map_err(|err| ApiError::InvalidResponse(err.to_string()))?;
@@ -380,7 +389,7 @@ impl PricebookClient {
             request = request.header(IF_NONE_MATCH, etag);
         }
 
-        let response = request
+        let mut response = request
             .send()
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
 
@@ -398,13 +407,11 @@ impl PricebookClient {
             return Ok(ExtrasFetch::NotAvailable);
         }
 
-        let body = response
-            .bytes()
-            .map_err(|err| ApiError::Transport(err.to_string()))?;
-
         if !status.is_success() {
+            let body = http::read_error_body(&mut response);
             return Err(map_http_error(status, &body));
         }
+        let body = http::read_limited(&mut response, MAX_DATA_BYTES)?;
 
         let parsed = serde_json::from_slice::<ExtrasOut>(&body)
             .map_err(|err| ApiError::InvalidResponse(err.to_string()))?;
@@ -448,7 +455,7 @@ impl PricebookClient {
             faction,
             item_ids,
         };
-        let response = self
+        let mut response = self
             .http
             .post(&url)
             .header(AUTHORIZATION, auth_value)
@@ -457,12 +464,11 @@ impl PricebookClient {
             .send()
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
         let status = response.status();
-        let bytes = response
-            .bytes()
-            .map_err(|err| ApiError::Transport(err.to_string()))?;
         if !status.is_success() {
+            let bytes = http::read_error_body(&mut response);
             return Err(map_http_error(status, &bytes));
         }
+        let bytes = http::read_limited(&mut response, MAX_DATA_BYTES)?;
         serde_json::from_slice::<HistoryOut>(&bytes)
             .map_err(|err| ApiError::InvalidResponse(err.to_string()))
     }

@@ -5,9 +5,9 @@ mod common;
 
 use agio_sync_core::api::ApiError;
 use agio_sync_core::config::SecretToken;
-use agio_sync_core::link::{LinkClient, LinkState};
+use agio_sync_core::link::{LinkClient, LinkState, UnlinkOutcome};
 use agio_sync_core::logging::TraceContext;
-use common::{spawn_stub, Canned};
+use common::{spawn_raw_stub, spawn_stub, Canned};
 use std::net::TcpListener;
 
 const TOKEN: &str = "agd.synthetic-token";
@@ -85,16 +85,6 @@ fn an_expired_code_reads_as_expired() {
 }
 
 #[test]
-fn a_state_the_app_does_not_know_is_an_invalid_answer() {
-    let (base, _rx) = spawn_stub(vec![Canned {
-        status: 200,
-        body: r#"{"state":"maybe"}"#,
-    }]);
-    let err = client(base).status(&trace()).expect_err("refused");
-    assert!(matches!(err, ApiError::InvalidResponse(_)), "{err:?}");
-}
-
-#[test]
 fn a_start_without_a_code_is_an_invalid_answer() {
     let (base, _rx) = spawn_stub(vec![Canned {
         status: 200,
@@ -167,13 +157,129 @@ fn unlink_posts_with_the_bearer_token_and_accepts_ok() {
 }
 
 #[test]
-fn a_revoked_device_cannot_unlink() {
+fn a_device_the_vault_removed_is_already_removed_on_unlink() {
     let (base, _rx) = spawn_stub(vec![Canned {
         status: 403,
         body: r#"{"error":"device_revoked"}"#,
     }]);
-    let err = client(base).unlink(&trace()).expect_err("refused");
+    let outcome = client(base)
+        .unlink(&trace())
+        .expect("the PC is not linked any more");
+    assert_eq!(outcome, UnlinkOutcome::AlreadyRemoved);
+}
+
+#[test]
+fn a_token_the_vault_no_longer_knows_is_already_removed_on_unlink() {
+    let (base, _rx) = spawn_stub(vec![Canned {
+        status: 401,
+        body: r#"{"error":{"code":"unauthorized","message":"Unauthorized."}}"#,
+    }]);
+    let outcome = client(base)
+        .unlink(&trace())
+        .expect("the PC is not linked any more");
+    assert_eq!(outcome, UnlinkOutcome::AlreadyRemoved);
+}
+
+#[test]
+fn a_403_that_is_not_a_revocation_stays_an_error_on_unlink() {
+    let (base, _rx) = spawn_stub(vec![Canned {
+        status: 403,
+        body: r#"{"error":"forbidden_something"}"#,
+    }]);
+    let err = client(base).unlink(&trace()).expect_err("still an error");
+    assert_eq!(err.status_code(), Some(403));
+}
+
+#[test]
+fn a_removed_device_is_named_by_its_status_answer() {
+    let (base, _rx) = spawn_stub(vec![Canned {
+        status: 403,
+        body: r#"{"error":"device_revoked"}"#,
+    }]);
+    let err = client(base).status(&trace()).expect_err("refused");
     assert_eq!(err.error_code(), Some("device_revoked"));
+}
+
+#[test]
+fn a_status_of_max_devices_reached_is_read_as_such() {
+    let (base, _rx) = spawn_stub(vec![Canned {
+        status: 200,
+        body: r#"{"state":"max_devices_reached"}"#,
+    }]);
+    let status = client(base).status(&trace()).expect("status");
+    assert_eq!(status.state, LinkState::MaxDevicesReached);
+}
+
+#[test]
+fn a_state_this_build_does_not_know_reads_as_unknown_not_as_an_error() {
+    let (base, _rx) = spawn_stub(vec![Canned {
+        status: 200,
+        body: r#"{"state":"something_new"}"#,
+    }]);
+    let status = client(base).status(&trace()).expect("status still reads");
+    assert_eq!(status.state, LinkState::Unknown);
+}
+
+#[test]
+fn a_redirect_to_another_host_is_not_followed_and_no_token_is_sent_there() {
+    use common::RawCanned;
+    use std::time::Duration;
+    // The second stub is the other host: nothing may reach it.
+    let (other, other_rx) = spawn_stub(vec![Canned {
+        status: 200,
+        body: r#"{"state":"pending"}"#,
+    }]);
+    let other_port = other.rsplit(':').next().expect("port").to_owned();
+    let (base, _rx) = spawn_raw_stub(vec![RawCanned {
+        head: format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://localhost:{other_port}/v1/link/status\r\n"
+        ),
+        body: Vec::new(),
+    }]);
+    let err = client(base)
+        .status(&trace())
+        .expect_err("the redirect is refused");
+    assert!(matches!(err, ApiError::Transport(_)), "{err:?}");
+    assert!(!err.to_string().contains("synthetic-token"));
+    assert!(
+        other_rx.recv_timeout(Duration::from_millis(300)).is_err(),
+        "the other host got a request"
+    );
+}
+
+#[test]
+fn a_redirect_on_the_same_address_is_followed() {
+    use common::RawCanned;
+    let (base, rx) = spawn_raw_stub(vec![
+        RawCanned {
+            head: "HTTP/1.1 302 Found\r\nLocation: /v1/link/status\r\n".to_owned(),
+            body: Vec::new(),
+        },
+        RawCanned {
+            head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n".to_owned(),
+            body: br#"{"state":"pending"}"#.to_vec(),
+        },
+    ]);
+    let status = client(base).status(&trace()).expect("followed");
+    assert_eq!(status.state, LinkState::Pending);
+    let first = rx.recv().expect("first request");
+    let second = rx.recv().expect("second request");
+    assert_eq!(second.request_line, "GET /v1/link/status HTTP/1.1");
+    assert_eq!(
+        first.header("authorization"),
+        second.header("authorization")
+    );
+}
+
+#[test]
+fn an_oversized_status_answer_is_refused() {
+    let body = format!(r#"{{"state":"pending","pad":"{}"}}"#, "x".repeat(1_100_000));
+    let (base, _rx) = spawn_raw_stub(vec![common::RawCanned {
+        head: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n".to_owned(),
+        body: body.into_bytes(),
+    }]);
+    let err = client(base).status(&trace()).expect_err("too large");
+    assert!(matches!(err, ApiError::TooLarge { .. }), "{err:?}");
 }
 
 #[test]

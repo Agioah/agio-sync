@@ -441,6 +441,19 @@ fn run_pass_inner(app: &AppHandle, schedule: ScheduleMode) -> PassReport {
                         set_guest(app, state);
                         (PassReport::fetch_waiting(started_at, until), None)
                     }
+                    Err(err) if err.is_device_revoked() => {
+                        // The account page removed this PC: the Vault says so on the manifest or a file. This PC is no
+                        // longer linked, so the window shows it as signed out, and the pass reports the refusal.
+                        logger.warn(
+                            "link",
+                            "device_revoked_on_sync",
+                            &trace,
+                            0,
+                            serde_json::json!({ "status": err.status_code(), "code": err.error_code() }),
+                        );
+                        crate::link::forget_link_here(app);
+                        (PassReport::failed(started_at, err.to_string()), None)
+                    }
                     Err(err) => (PassReport::failed(started_at, err.to_string()), None),
                 };
                 write_bridge_status(app, &out_dir, &report, houses.as_ref());

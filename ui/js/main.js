@@ -14,7 +14,7 @@
   let account = null;
   let missingAccounts = [];
   let chosenRuleset = "normal";
-  let uiMode = "auto"; // "auto" | "signin-choose" | "signin-waiting" | "signin-done" | "signin-expired" | "signin-max-devices" | "signin-offline"
+  let uiMode = "auto"; // "auto" | "signin-choose" | "signin-waiting" | "signin-done" | "signin-expired" | "signin-max-devices" | "signin-has-key" | "signin-rate-limited" | "signin-offline"
   let linkCode = "";
   let linkProvider = null;
   let linkEndsAt = 0; // ms; 0 when the time left is not known
@@ -212,6 +212,37 @@
       });
       return;
     }
+    if (uiMode === "signin-has-key") {
+      showProblem({
+        icon: "devices",
+        title: t("signin.has_key_title"),
+        body: t("signin.has_key_body"),
+        primaryText: t("titlebar.back"),
+        onPrimary: () => {
+          uiMode = "auto";
+          render();
+        },
+      });
+      return;
+    }
+    if (uiMode === "signin-rate-limited") {
+      showProblem({
+        icon: "clock",
+        title: t("signin.rate_limited_title"),
+        body: t("signin.rate_limited_body"),
+        primaryText: t("signin.retry"),
+        onPrimary: () => {
+          uiMode = "signin-choose";
+          render();
+        },
+        secondaryText: t("signin.cancel"),
+        onSecondary: () => {
+          uiMode = "auto";
+          render();
+        },
+      });
+      return;
+    }
     if (uiMode === "signin-offline") {
       showProblem({
         icon: "offline",
@@ -317,9 +348,10 @@
     account = a;
     missingAccounts = m || [];
     if (uiMode === "auto" && account && account.link_state) {
-      if (account.link_state === "waiting") {
+      // A waiting sign in is shown only with its code: the page must show the same one.
+      if (account.link_state === "waiting" && account.link_code) {
         uiMode = "signin-waiting";
-        linkCode = account.link_code || "ABCD-2345";
+        linkCode = account.link_code;
       } else if (account.link_state === "expired") {
         uiMode = "signin-expired";
       } else if (account.link_state === "max_devices") {
@@ -406,6 +438,16 @@
         render();
         return;
       }
+      if (res && res.error === "has_key") {
+        uiMode = "signin-has-key";
+        render();
+        return;
+      }
+      if (res && res.error === "rate_limited") {
+        uiMode = "signin-rate-limited";
+        render();
+        return;
+      }
       if (res && res.error === "offline") {
         uiMode = "signin-offline";
         render();
@@ -439,6 +481,11 @@
             stopPolling();
             uiMode = "signin-offline";
             render();
+          } else if (status.state === "idle") {
+            // The sign in ended on the Rust side without a result here: this PC was removed on the account page.
+            stopPolling();
+            uiMode = "auto";
+            await refresh();
           }
         } catch (err) {
           stopPolling();
@@ -534,6 +581,8 @@
       render();
     });
     listen("update-changed", () => refresh());
+    // This PC was unlinked or removed on the Vault while the window was open: the account line reads the new state.
+    listen("link-changed", () => refresh());
   }
 
   window.AgioMain = {

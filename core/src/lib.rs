@@ -6,6 +6,7 @@ pub mod config;
 pub mod device;
 pub mod download_choice;
 pub mod history_bundle;
+pub mod http;
 pub mod layout;
 pub mod link;
 pub mod logging;

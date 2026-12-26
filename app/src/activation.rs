@@ -48,6 +48,7 @@ impl ActivationError {
             ApiError::HttpStatus { .. }
             | ApiError::InvalidResponse(_)
             | ApiError::AddonMismatch(_)
+            | ApiError::TooLarge { .. }
             | ApiError::GuestLimit { .. } => Self::Server,
             ApiError::Transport(_) => Self::Network,
             ApiError::Local(_) => Self::Storage,
@@ -472,22 +473,7 @@ pub fn load_token(app: &AppHandle) -> Option<String> {
         }
     };
     if stored.legacy {
-        match write_secret(&path, &stored.plain) {
-            Ok(()) => logger.info(
-                "activation",
-                "token_fallback_protected",
-                &trace,
-                0,
-                serde_json::json!({}),
-            ),
-            Err(err) => logger.warn(
-                "activation",
-                "token_fallback_not_protected",
-                &trace,
-                0,
-                serde_json::json!({ "error": err }),
-            ),
-        }
+        settle_legacy_fallback(&path, &stored.plain, write_secret, &logger, &trace);
     }
     let token = match String::from_utf8(stored.plain) {
         Ok(token) => token,
@@ -504,6 +490,42 @@ pub fn load_token(app: &AppHandle) -> Option<String> {
     };
     let trimmed = token.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Makes a plain-text fallback token protected, as an older build left it. When DPAPI refuses, the plain file is removed:
+/// a token never stays in clear on disk. The token is still used for this run, and the failure is logged.
+fn settle_legacy_fallback(
+    path: &Path,
+    plain: &[u8],
+    protect: impl Fn(&Path, &[u8]) -> Result<(), String>,
+    logger: &Logger,
+    trace: &TraceContext,
+) {
+    match protect(path, plain) {
+        Ok(()) => logger.info(
+            "activation",
+            "token_fallback_protected",
+            trace,
+            0,
+            serde_json::json!({}),
+        ),
+        Err(err) => match fs::remove_file(path) {
+            Ok(()) => logger.error(
+                "activation",
+                "token_fallback_plain_removed",
+                trace,
+                0,
+                serde_json::json!({ "error": err }),
+            ),
+            Err(remove) => logger.error(
+                "activation",
+                "token_fallback_plain_not_removed",
+                trace,
+                0,
+                serde_json::json!({ "error": err, "remove_error": remove.to_string() }),
+            ),
+        },
+    }
 }
 
 /// The device id in the state file, when the file can be read.
@@ -905,6 +927,45 @@ mod tests {
                     .is_some_and(|n| n.starts_with(DAMAGED_COPY_PREFIX))
             })
             .collect()
+    }
+
+    #[test]
+    fn a_plain_fallback_token_is_protected_or_removed_never_left_in_clear() {
+        let dir = fresh_dir("activation-legacy");
+        fs::create_dir_all(&dir).expect("creates folder");
+        let path = dir.join(TOKEN_FALLBACK_FILENAME);
+        let plain = b"synthetic-legacy-token";
+
+        // Protected: the file is handed to the protector and kept.
+        fs::write(&path, plain).expect("writes legacy");
+        let logs = LogCapture::default();
+        settle_legacy_fallback(
+            &path,
+            plain,
+            |_, _| Ok(()),
+            &logs.logger(),
+            &TraceContext::new(),
+        );
+        assert!(path.is_file(), "a protected file is kept");
+        assert!(logs.text().contains("token_fallback_protected"));
+
+        // Refused: the plain file goes, and the log says so without the token.
+        let logs = LogCapture::default();
+        settle_legacy_fallback(
+            &path,
+            plain,
+            |_, _| Err("CryptProtectData failed (os error 5)".to_owned()),
+            &logs.logger(),
+            &TraceContext::new(),
+        );
+        assert!(!path.exists(), "the plain token is removed");
+        let text = logs.text();
+        assert!(text.contains("token_fallback_plain_removed"), "{text}");
+        assert!(
+            !text.contains("synthetic-legacy-token"),
+            "the token is never logged"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

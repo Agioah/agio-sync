@@ -4,15 +4,16 @@
 //! keeps going while the window is hidden. The window only reads the state; it never asks the Vault itself.
 
 use crate::{activation, background, endpoint, guest, AppState};
+use agio_sync_core::api::ApiError;
 use agio_sync_core::bridge::GuestAccess;
 use agio_sync_core::config::SecretToken;
-use agio_sync_core::link::{LinkClient, LinkState as VaultLinkState};
+use agio_sync_core::link::{LinkClient, LinkState as VaultLinkState, UnlinkOutcome};
 use agio_sync_core::logging::{Logger, TraceContext};
 use serde::Serialize;
 use serde_json::json;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// The public account page. The address is built from these constants only: the Vault's answer never names the page
 /// that is opened.
@@ -26,6 +27,8 @@ const MAX_POLL_FAILURES: u32 = 3;
 const PROVIDERS: [&str; 2] = ["discord", "google"];
 /// The longest code the app accepts from the Vault; the real codes are nine characters.
 const MAX_CODE_LENGTH: usize = 32;
+/// The event the main window listens to: this PC's link changed on the Vault's answer, so the window reads it again.
+pub const LINK_CHANGED_EVENT: &str = "link-changed";
 
 /// Where the sign in stands, as the window needs it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -248,6 +251,17 @@ pub async fn start_link(app: AppHandle, provider: String) -> Result<StartOut, St
         .map_err(|err| err.to_string())?
 }
 
+/// The refusals of `start_link` the window shows with a screen of their own: the account has its two PCs, this PC
+/// already has a key, or the Vault asks it to wait a minute. `None` for any other failure.
+fn start_refusal(err: &ApiError) -> Option<&'static str> {
+    match err.error_code()? {
+        "max_devices_reached" => Some("max_devices_reached"),
+        "has_key" => Some("has_key"),
+        "rate_limited" => Some("rate_limited"),
+        _ => None,
+    }
+}
+
 fn start_blocking(app: &AppHandle, provider: &str) -> Result<StartOut, String> {
     let logger = logger_of(app);
     let trace = TraceContext::new();
@@ -327,34 +341,50 @@ fn start_blocking(app: &AppHandle, provider: &str) -> Result<StartOut, String> {
                 error: None,
             })
         }
-        Err(err) if err.error_code() == Some("max_devices_reached") => {
-            with_memory(app, |m| m.end_with(Phase::MaxDevices));
-            logger.warn(
-                "link",
-                "link_max_devices",
-                &trace,
-                elapsed_ms(started),
-                json!({ "status": err.status_code(), "code": err.error_code() }),
-            );
-            Ok(StartOut {
-                code: None,
-                expires_in: None,
-                poll_seconds: None,
-                error: Some("max_devices_reached"),
-            })
-        }
-        Err(err) => {
-            with_memory(app, |m| m.end_with(Phase::Offline));
-            logger.error(
-                "link",
-                "link_start_failed",
-                &trace,
-                elapsed_ms(started),
-                json!({ "error": err.to_string(), "status": err.status_code(), "code": err.error_code() }),
-            );
-            Err(err.to_string())
-        }
+        Err(err) => match start_refusal(&err) {
+            Some(refusal) => {
+                let phase = if refusal == "max_devices_reached" {
+                    Phase::MaxDevices
+                } else {
+                    Phase::Idle
+                };
+                with_memory(app, |m| m.end_with(phase));
+                logger.warn(
+                    "link",
+                    "link_refused",
+                    &trace,
+                    elapsed_ms(started),
+                    json!({ "reason": refusal, "status": err.status_code(), "code": err.error_code() }),
+                );
+                Ok(StartOut {
+                    code: None,
+                    expires_in: None,
+                    poll_seconds: None,
+                    error: Some(refusal),
+                })
+            }
+            None => start_failed(app, &logger, &trace, started, &err),
+        },
     }
+}
+
+/// A start that failed for a reason the window shows as offline: the sign in ends and the error goes to the caller.
+fn start_failed(
+    app: &AppHandle,
+    logger: &Logger,
+    trace: &TraceContext,
+    started: Instant,
+    err: &ApiError,
+) -> Result<StartOut, String> {
+    with_memory(app, |m| m.end_with(Phase::Offline));
+    logger.error(
+        "link",
+        "link_start_failed",
+        trace,
+        elapsed_ms(started),
+        json!({ "error": err.to_string(), "status": err.status_code(), "code": err.error_code() }),
+    );
+    Err(err.to_string())
 }
 
 /// The thread that follows one code. One request at a time: the gate is held for each request, and the thread checks
@@ -444,7 +474,42 @@ fn run_poll(
                         }
                         return;
                     }
+                    VaultLinkState::MaxDevicesReached => {
+                        if with_memory(app, |m| m.finish(generation, Phase::MaxDevices)) {
+                            logger.warn(
+                                "link",
+                                "link_max_devices",
+                                &poll_trace,
+                                elapsed_ms(started),
+                                json!({ "reason": "poll" }),
+                            );
+                        }
+                        return;
+                    }
+                    VaultLinkState::Unknown => {
+                        // Not an error: the Vault may have a newer state. The code keeps being followed until it
+                        // is confirmed, refused or expired.
+                        logger.warn(
+                            "link",
+                            "link_status_unknown",
+                            &poll_trace,
+                            elapsed_ms(started),
+                            json!({}),
+                        );
+                    }
                 }
+            }
+            Err(err) if err.is_device_revoked() => {
+                // The account page removed this PC: it is not linked any more, and the sign in ends here.
+                logger.warn(
+                    "link",
+                    "link_device_revoked",
+                    &poll_trace,
+                    elapsed_ms(started),
+                    json!({ "status": err.status_code(), "code": err.error_code() }),
+                );
+                forget_link_here(app);
+                return;
             }
             Err(err) => {
                 failures += 1;
@@ -552,7 +617,7 @@ fn unlink_blocking(app: &AppHandle) -> Result<(), String> {
         logger.error("link", "unlink_failed", &trace, 0, json!({ "error": err }));
     })?;
     let started = Instant::now();
-    client.unlink(&trace.child_span()).map_err(|err| {
+    let outcome = client.unlink(&trace.child_span()).map_err(|err| {
         logger.error(
             "link",
             "unlink_failed",
@@ -562,17 +627,42 @@ fn unlink_blocking(app: &AppHandle) -> Result<(), String> {
         );
         err.to_string()
     })?;
+    // Both answers leave this PC without an account: a removed PC (`401` or `403 device_revoked`) is not linked either.
+    forget_link_here(app);
+    match outcome {
+        UnlinkOutcome::Unlinked => logger.info(
+            "link",
+            "unlink_done",
+            &trace,
+            elapsed_ms(started),
+            json!({ "outcome": "unlinked" }),
+        ),
+        UnlinkOutcome::AlreadyRemoved => logger.warn(
+            "link",
+            "unlink_already_removed",
+            &trace,
+            elapsed_ms(started),
+            json!({ "outcome": "already_removed" }),
+        ),
+    }
+    Ok(())
+}
+
+/// The local result of a link the Vault no longer has (signed out, or removed on the account page): the sign in ends,
+/// the stored state says this PC is not an account, and the window goes back to the guest licence.
+pub(crate) fn forget_link_here(app: &AppHandle) {
     with_memory(app, |m| m.end_with(Phase::Idle));
     activation::record_account(app, false);
     background::forget_guest(app);
-    logger.info(
-        "link",
-        "unlink_done",
-        &trace,
-        elapsed_ms(started),
-        json!({}),
-    );
-    Ok(())
+    if let Err(err) = app.emit(LINK_CHANGED_EVENT, ()) {
+        logger_of(app).warn(
+            "link",
+            "link_changed_not_sent",
+            &TraceContext::new(),
+            0,
+            json!({ "error": err.to_string() }),
+        );
+    }
 }
 
 /// Opens the account page without a code: the "manage my PCs" button of a refused link.
@@ -677,6 +767,34 @@ mod tests {
             deadline_in(600),
         );
         assert_eq!(memory.effective(Instant::now()), Phase::Waiting);
+    }
+
+    fn refused(code: &str, status: u16) -> ApiError {
+        ApiError::HttpStatus {
+            status,
+            code: Some(code.to_owned()),
+            message: "Refused.".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_start_refusal_has_its_own_screen_and_others_stay_offline() {
+        assert_eq!(
+            start_refusal(&refused("max_devices_reached", 403)),
+            Some("max_devices_reached")
+        );
+        assert_eq!(start_refusal(&refused("has_key", 409)), Some("has_key"));
+        assert_eq!(
+            start_refusal(&refused("rate_limited", 429)),
+            Some("rate_limited")
+        );
+        assert_eq!(start_refusal(&refused("something_else", 500)), None);
+        assert_eq!(start_refusal(&ApiError::Transport("down".to_owned())), None);
+    }
+
+    #[test]
+    fn a_stopped_sign_in_reads_as_idle_for_the_window() {
+        assert_eq!(poll_name(Phase::Idle), "idle");
     }
 
     #[test]

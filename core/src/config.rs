@@ -52,7 +52,7 @@ pub enum ConfigError {
     #[error("missing required configuration: {0}")]
     MissingField(&'static str),
 
-    #[error("invalid server URL '{0}': expected http:// or https://")]
+    #[error("invalid server URL '{0}': expected https:// (http:// only for a loopback address in a debug build)")]
     InvalidServerUrl(String),
 
     #[error("invalid --interval value {0}: must be >= 1 second")]
@@ -448,9 +448,8 @@ fn pick_path(cli: Option<&Path>, env: Option<&Path>, toml: Option<&Path>) -> Opt
 
 fn normalize_server_url(raw: &str) -> Result<String, ConfigError> {
     let trimmed = raw.trim().trim_end_matches('/');
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        return Err(ConfigError::InvalidServerUrl(raw.to_owned()));
-    }
+    crate::http::check_server_url(trimmed, cfg!(debug_assertions))
+        .map_err(|_| ConfigError::InvalidServerUrl(raw.to_owned()))?;
     Ok(trimmed.to_owned())
 }
 
