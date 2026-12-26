@@ -434,6 +434,11 @@
             stopPolling();
             uiMode = "signin-max-devices";
             render();
+          } else if (status.state === "offline") {
+            // The Rust side could not reach the Vault for its polls: the same screen as a failed start.
+            stopPolling();
+            uiMode = "signin-offline";
+            render();
           }
         } catch (err) {
           stopPolling();

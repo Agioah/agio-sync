@@ -256,26 +256,26 @@
       linking = provider;
       return {
         code: "ABCD-2345",
-        url: "https://example.invalid/account?link=ABCD-2345",
         expires_in: 600,
         poll_seconds: 3,
+        error: null,
       };
     },
     // The third answer says that the browser confirmed, so the whole flow can be walked with sample data.
     poll_link_status: () => {
       polls += 1;
-      if (polls < 3) return { state: "pending", access: accountState.access };
+      if (polls < 3) return { state: "pending" };
       accountState.kind = "account";
       accountState.provider = linking;
       accountState.link_state = null;
       runtime.next_sync_utc = iso(now() + 18 * 60);
-      return { state: "linked", access: accountState.access };
+      return { state: "linked" };
     },
-    cancel_link: () => ({ ok: true }),
+    cancel_link: () => null,
     unlink_account: () => {
       accountState.kind = "guest";
       accountState.provider = null;
-      return { ok: true };
+      return null;
     },
     open_account_page: () => null,
     get_price_download: () => ({

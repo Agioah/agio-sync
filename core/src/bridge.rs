@@ -49,6 +49,9 @@ pub struct GuestAccess {
     pub last_fetch_at: Option<String>,
     #[serde(default)]
     pub next_fetch_at: Option<String>,
+    /// The length of the rolling window of `fetches_limit`, in seconds: a day for a guest, an hour for a linked account.
+    #[serde(default)]
+    pub period_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -1102,6 +1105,7 @@ mod guest_access_tests {
                 fetches_left: Some(1),
                 last_fetch_at: Some("2026-12-23T09:00:00Z".to_owned()),
                 next_fetch_at: None,
+                period_seconds: None,
             })
         );
     }

@@ -72,6 +72,9 @@ pub struct ActivationState {
     /// The token is a guest token (no key): see `ensure_guest_token`. Absent in older state files, so `false`.
     #[serde(default)]
     pub guest: bool,
+    /// The guest token is linked to a player's account (see `link`). Absent in older state files, so `false`.
+    #[serde(default)]
+    pub account: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,6 +131,10 @@ fn lenient_state(raw: &[u8]) -> Option<ActivationState> {
         license_id: text("license_id").map(str::to_owned),
         guest: value
             .get("guest")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        account: value
+            .get("account")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
     })
@@ -236,6 +243,7 @@ fn create_machine_id(
         device_id: None,
         license_id: None,
         guest: false,
+        account: false,
     };
     write_state(path, &state).map_err(|err| {
         logger.error(
@@ -553,6 +561,65 @@ pub fn get_activation_status(app: AppHandle) -> Result<ActivationStatusOut, Stri
     })
 }
 
+/// The state file, when it can be read and is well formed. `None` before the first activation and when it is damaged.
+fn read_state_file(app: &AppHandle) -> Option<ActivationState> {
+    let path = state_path(app).ok()?;
+    fs::read(path).ok().and_then(|raw| parse_state(&raw))
+}
+
+/// Whether the stored state marks the token as linked to an account. `false` when the state cannot be read.
+pub fn read_account_flag(app: &AppHandle) -> bool {
+    read_state_file(app).is_some_and(|state| state.account)
+}
+
+/// What the window calls this PC's licence: `account` (linked to a player's account), `guest` (no key, the default) or
+/// `license` (an activation key). A PC with no readable state is a guest.
+pub fn access_kind(app: &AppHandle) -> &'static str {
+    match read_state_file(app) {
+        Some(state) if state.account => "account",
+        Some(state) if !state.guest && state.device_id.is_some() => "license",
+        _ => "guest",
+    }
+}
+
+/// Writes the linked-account flag of the state file, when it differs. The Vault's answer decides it: a link made or
+/// undone on the website is seen at the next pass. A state file that cannot be read or written is logged, not replaced.
+pub fn record_account(app: &AppHandle, account: bool) {
+    let logger = logger_of(app);
+    let trace = TraceContext::new();
+    let Some(mut state) = read_state_file(app) else {
+        logger.warn(
+            "activation",
+            "account_flag_not_recorded",
+            &trace,
+            0,
+            serde_json::json!({ "reason": "state_unreadable" }),
+        );
+        return;
+    };
+    if state.account == account {
+        return;
+    }
+    state.account = account;
+    let written = state_path(app).and_then(|path| write_state(&path, &state));
+    match written {
+        Ok(()) => logger.info(
+            "activation",
+            "account_flag_recorded",
+            &trace,
+            0,
+            serde_json::json!({ "account": account }),
+        ),
+        Err(err) => logger.error(
+            "activation",
+            "account_flag_not_saved",
+            &trace,
+            0,
+            serde_json::json!({ "error": err }),
+        ),
+    }
+}
+
 /// Whether the stored state marks the token as a guest token. `false` when the state cannot be read (logged).
 pub fn read_guest_flag(app: &AppHandle) -> bool {
     let Ok(path) = state_path(app) else {
@@ -584,7 +651,8 @@ pub fn ensure_guest_token(
     // A stored device whose token cannot be read (logged by `load_token`) is only registered again when it is a guest:
     // the Vault recovers a guest device by its machine id. A key device keeps its token, so nothing is registered.
     let device_stored = read_device_id(app).is_some();
-    let recovering_guest = device_stored && read_guest_flag(app);
+    // A linked account keeps its device row on the Vault: it is never registered again as a new guest.
+    let recovering_guest = device_stored && read_guest_flag(app) && !read_account_flag(app);
     if !guest_may_register_again(device_stored, recovering_guest) {
         logger.error(
             "activation",
@@ -629,6 +697,7 @@ pub fn ensure_guest_token(
         device_id: Some(registered.device_id),
         license_id: Some(registered.license_id),
         guest: true,
+        account: false,
     };
     let state_file = state_path(app).map_err(|err| local("state_path_unavailable", err))?;
     write_state(&state_file, &state).map_err(|err| local("activation_state_not_saved", err))?;
@@ -785,6 +854,7 @@ fn activate(
         device_id: Some(res.device_id.clone()),
         license_id: Some(res.license_id),
         guest: false,
+        account: false,
     };
     let state_file = state_path(app).map_err(|err| {
         logger.error(

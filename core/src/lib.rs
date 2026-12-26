@@ -7,6 +7,7 @@ pub mod device;
 pub mod download_choice;
 pub mod history_bundle;
 pub mod layout;
+pub mod link;
 pub mod logging;
 pub mod manifest;
 pub mod scans;

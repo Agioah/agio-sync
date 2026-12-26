@@ -1,0 +1,714 @@
+//! Linking this PC to a player's account, from the window's sign-in. The PC asks the Vault for a code, opens the account
+//! page with it in the default browser, and follows the code on its own thread until the browser confirms it, the code
+//! expires, or the player cancels. That thread asks at the interval the Vault gives, with one request at a time, and it
+//! keeps going while the window is hidden. The window only reads the state; it never asks the Vault itself.
+
+use crate::{activation, background, endpoint, guest, AppState};
+use agio_sync_core::bridge::GuestAccess;
+use agio_sync_core::config::SecretToken;
+use agio_sync_core::link::{LinkClient, LinkState as VaultLinkState};
+use agio_sync_core::logging::{Logger, TraceContext};
+use serde::Serialize;
+use serde_json::json;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager};
+
+/// The public account page. The address is built from these constants only: the Vault's answer never names the page
+/// that is opened.
+const ACCOUNT_ORIGIN: &str = "https://agioah.com";
+const ACCOUNT_PATH: &str = "/account";
+/// The longest a poll thread sleeps before it checks again whether it is still the current one (cancel or a new code).
+const SLEEP_STEP: Duration = Duration::from_millis(250);
+/// Failed polls in a row that end the sign in as offline. One failed answer is retried at the next interval.
+const MAX_POLL_FAILURES: u32 = 3;
+/// The providers the window offers. The Vault does not take one: the account page asks for it.
+const PROVIDERS: [&str; 2] = ["discord", "google"];
+/// The longest code the app accepts from the Vault; the real codes are nine characters.
+const MAX_CODE_LENGTH: usize = 32;
+
+/// Where the sign in stands, as the window needs it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// No sign in is running and none has ended since the last start.
+    #[default]
+    Idle,
+    /// A code is waiting for the browser.
+    Waiting,
+    /// The browser confirmed the code: this PC is linked.
+    Linked,
+    /// The code ran out or was never confirmed.
+    Expired,
+    /// The Vault refused the link: the account has its two PCs already.
+    MaxDevices,
+    /// The Vault could not be reached (or kept refusing to answer).
+    Offline,
+}
+
+/// The sign in of this run. `generation` changes with every start and cancel: a poll thread whose number is no longer
+/// the current one stops without a word.
+#[derive(Debug, Default)]
+pub struct LinkMemory {
+    phase: Phase,
+    code: Option<String>,
+    provider: Option<String>,
+    deadline: Option<Instant>,
+    generation: u64,
+}
+
+impl LinkMemory {
+    /// Starts waiting for `code`. Returns the generation of the new poll thread.
+    pub fn begin(&mut self, code: String, provider: String, deadline: Instant) -> u64 {
+        self.generation += 1;
+        self.phase = Phase::Waiting;
+        self.code = Some(code);
+        self.provider = Some(provider);
+        self.deadline = Some(deadline);
+        self.generation
+    }
+
+    /// Ends the current sign in in `phase` (`Idle` when the player cancelled or the account was unlinked, a refusal
+    /// otherwise). Any poll thread of it stops.
+    pub fn end_with(&mut self, phase: Phase) {
+        self.generation += 1;
+        self.phase = phase;
+        self.code = None;
+        self.deadline = None;
+    }
+
+    /// Sets the result of the sign in `generation`. A result for an older generation is dropped, and so is one for a
+    /// sign in that is no longer waiting. Returns whether it was set.
+    pub fn finish(&mut self, generation: u64, phase: Phase) -> bool {
+        if generation != self.generation || self.phase != Phase::Waiting {
+            return false;
+        }
+        self.phase = phase;
+        self.code = None;
+        self.deadline = None;
+        true
+    }
+
+    pub fn is_current(&self, generation: u64) -> bool {
+        generation == self.generation && self.phase == Phase::Waiting
+    }
+
+    /// The phase as the window reads it at `now`: a code past its deadline is expired even before the thread says so.
+    pub fn effective(&self, now: Instant) -> Phase {
+        match self.deadline {
+            Some(deadline) if self.phase == Phase::Waiting && now >= deadline => Phase::Expired,
+            _ => self.phase,
+        }
+    }
+}
+
+/// What the link needs while the app runs: its memory, and the gate that keeps one request to the Vault at a time.
+#[derive(Default)]
+pub struct LinkShared {
+    memory: Mutex<LinkMemory>,
+    poll_gate: Mutex<()>,
+}
+
+/// Runs `f` on the sign in memory. The lock is held only for `f`: the Vault is never asked while it is held.
+fn with_memory<T>(app: &AppHandle, f: impl FnOnce(&mut LinkMemory) -> T) -> T {
+    let state = app.state::<AppState>();
+    let mut memory = state
+        .link
+        .memory
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    f(&mut memory)
+}
+
+fn logger_of(app: &AppHandle) -> Logger {
+    app.state::<AppState>().logger.clone()
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The account page, with the code when there is one. Only the constant origin and the code's characters are used.
+pub fn account_url(code: Option<&str>) -> String {
+    match code {
+        Some(code) => format!("{ACCOUNT_ORIGIN}{ACCOUNT_PATH}?link={code}"),
+        None => format!("{ACCOUNT_ORIGIN}{ACCOUNT_PATH}"),
+    }
+}
+
+/// A code the app can put in an address: letters, digits and dashes only.
+pub fn is_link_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= MAX_CODE_LENGTH
+        && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The name of a phase in the answer of `poll_link_status`. The window handles `pending`, `linked`, `expired`,
+/// `max_devices_reached` and `offline`; anything else is ignored there.
+fn poll_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Idle => "idle",
+        Phase::Waiting => "pending",
+        Phase::Linked => "linked",
+        Phase::Expired => "expired",
+        Phase::MaxDevices => "max_devices_reached",
+        Phase::Offline => "offline",
+    }
+}
+
+/// The `link_state` of `get_account_status`, which the window turns into its sign-in screens.
+fn link_state_name(phase: Phase) -> Option<&'static str> {
+    match phase {
+        Phase::Idle | Phase::Linked => None,
+        Phase::Waiting => Some("waiting"),
+        Phase::Expired => Some("expired"),
+        Phase::MaxDevices => Some("max_devices"),
+        Phase::Offline => Some("offline"),
+    }
+}
+
+/// Opens `url` in the default browser, the way the app opens its folders: Explorer, with the address as one argument.
+/// No shell runs, and the address is never logged.
+fn open_in_browser(url: &str) -> Result<(), String> {
+    std::process::Command::new("explorer.exe")
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+/// The client for this PC's token, or the reason there is none. The token never reaches the log.
+fn client_for(
+    app: &AppHandle,
+    logger: &Logger,
+    trace: &TraceContext,
+) -> Result<LinkClient, String> {
+    let token = activation::load_token(app).ok_or_else(|| {
+        logger.warn("link", "link_without_token", trace, 0, json!({}));
+        "this PC has no token".to_owned()
+    })?;
+    let base = endpoint::server_url().map_err(|err| err.to_string())?;
+    let secret = SecretToken::new(token).map_err(|err| err.to_string())?;
+    LinkClient::new(base, secret).map_err(|err| err.to_string())
+}
+
+/// The answer of `start_link`. `error` is set when the Vault refused the link for a reason the window shows; a refusal
+/// the window cannot show is an error of the command instead.
+#[derive(Debug, Clone, Serialize)]
+pub struct StartOut {
+    pub code: Option<String>,
+    pub expires_in: Option<u64>,
+    pub poll_seconds: Option<u64>,
+    pub error: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LinkStatusOut {
+    pub state: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AccessOut {
+    pub fetches_limit: Option<u32>,
+    pub fetches_left: Option<u32>,
+    pub last_fetch_at: Option<String>,
+    pub next_fetch_at: Option<String>,
+    pub period_seconds: Option<u64>,
+}
+
+/// What the window shows of the licence of this PC.
+#[derive(Debug, Clone, Serialize)]
+pub struct AccountStatusOut {
+    /// `account`, `guest` or `license`.
+    pub kind: &'static str,
+    pub provider: Option<String>,
+    pub access: Option<AccessOut>,
+    pub link_state: Option<&'static str>,
+    pub link_code: Option<String>,
+}
+
+fn rfc3339(time: chrono::DateTime<chrono::Utc>) -> String {
+    time.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+fn access_out(state: &guest::GuestState) -> AccessOut {
+    AccessOut {
+        fetches_limit: state.fetches_limit,
+        fetches_left: state.fetches_left,
+        last_fetch_at: state.last_fetch_at.map(rfc3339),
+        next_fetch_at: state.next_fetch_at.map(rfc3339),
+        period_seconds: state.period_seconds,
+    }
+}
+
+/// Starts a sign in: asks the Vault for a code, opens the account page with it, and starts the poll thread.
+#[tauri::command]
+pub async fn start_link(app: AppHandle, provider: String) -> Result<StartOut, String> {
+    tauri::async_runtime::spawn_blocking(move || start_blocking(&app, &provider))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+fn start_blocking(app: &AppHandle, provider: &str) -> Result<StartOut, String> {
+    let logger = logger_of(app);
+    let trace = TraceContext::new();
+    if !PROVIDERS.contains(&provider) {
+        logger.warn("link", "link_provider_unknown", &trace, 0, json!({}));
+        return Err("unknown provider".to_owned());
+    }
+    let client = match client_for(app, &logger, &trace) {
+        Ok(client) => client,
+        Err(err) => {
+            with_memory(app, |m| m.end_with(Phase::Offline));
+            logger.error(
+                "link",
+                "link_start_failed",
+                &trace,
+                0,
+                json!({ "error": err }),
+            );
+            return Err(err);
+        }
+    };
+    let started = Instant::now();
+    logger.info(
+        "link",
+        "link_start_requested",
+        &trace,
+        0,
+        json!({ "provider": provider }),
+    );
+    match client.start(&trace.child_span()) {
+        Ok(start) => {
+            let duration_ms = elapsed_ms(started);
+            if !is_link_code(&start.code) {
+                with_memory(app, |m| m.end_with(Phase::Offline));
+                logger.error(
+                    "link",
+                    "link_start_failed",
+                    &trace,
+                    duration_ms,
+                    json!({ "reason": "invalid_code" }),
+                );
+                return Err("the Vault sent an invalid link code".to_owned());
+            }
+            let poll = Duration::from_secs(start.poll_seconds.max(1));
+            let deadline = Instant::now() + Duration::from_secs(start.expires_in);
+            let code = start.code.clone();
+            let generation = with_memory(app, |m| m.begin(code, provider.to_owned(), deadline));
+            logger.info(
+                "link",
+                "link_started",
+                &trace,
+                duration_ms,
+                json!({ "expires_in": start.expires_in, "poll_seconds": start.poll_seconds }),
+            );
+            if let Err(err) = open_in_browser(&account_url(Some(&start.code))) {
+                // The window still shows the code, and "Open the browser again" asks for a new one.
+                logger.error(
+                    "link",
+                    "link_browser_failed",
+                    &trace,
+                    0,
+                    json!({ "error": err }),
+                );
+            }
+            spawn_poll(
+                app.clone(),
+                client,
+                generation,
+                poll,
+                deadline,
+                trace.clone(),
+            );
+            Ok(StartOut {
+                code: Some(start.code),
+                expires_in: Some(start.expires_in),
+                poll_seconds: Some(start.poll_seconds),
+                error: None,
+            })
+        }
+        Err(err) if err.error_code() == Some("max_devices_reached") => {
+            with_memory(app, |m| m.end_with(Phase::MaxDevices));
+            logger.warn(
+                "link",
+                "link_max_devices",
+                &trace,
+                elapsed_ms(started),
+                json!({ "status": err.status_code(), "code": err.error_code() }),
+            );
+            Ok(StartOut {
+                code: None,
+                expires_in: None,
+                poll_seconds: None,
+                error: Some("max_devices_reached"),
+            })
+        }
+        Err(err) => {
+            with_memory(app, |m| m.end_with(Phase::Offline));
+            logger.error(
+                "link",
+                "link_start_failed",
+                &trace,
+                elapsed_ms(started),
+                json!({ "error": err.to_string(), "status": err.status_code(), "code": err.error_code() }),
+            );
+            Err(err.to_string())
+        }
+    }
+}
+
+/// The thread that follows one code. One request at a time: the gate is held for each request, and the thread checks
+/// after each wait that it is still the current one and that the code has not run out.
+fn spawn_poll(
+    app: AppHandle,
+    client: LinkClient,
+    generation: u64,
+    poll: Duration,
+    deadline: Instant,
+    trace: TraceContext,
+) {
+    std::thread::spawn(move || run_poll(&app, &client, generation, poll, deadline, &trace));
+}
+
+fn run_poll(
+    app: &AppHandle,
+    client: &LinkClient,
+    generation: u64,
+    poll: Duration,
+    deadline: Instant,
+    trace: &TraceContext,
+) {
+    let logger = logger_of(app);
+    let mut failures: u32 = 0;
+    loop {
+        let wake = Instant::now() + poll;
+        while Instant::now() < wake {
+            if !with_memory(app, |m| m.is_current(generation)) {
+                logger.info("link", "link_poll_stopped", trace, 0, json!({}));
+                return;
+            }
+            std::thread::sleep(SLEEP_STEP.min(wake.saturating_duration_since(Instant::now())));
+        }
+        if !with_memory(app, |m| m.is_current(generation)) {
+            logger.info("link", "link_poll_stopped", trace, 0, json!({}));
+            return;
+        }
+        if Instant::now() >= deadline {
+            if with_memory(app, |m| m.finish(generation, Phase::Expired)) {
+                logger.info("link", "link_expired", trace, 0, json!({}));
+            }
+            return;
+        }
+        let poll_trace = trace.child_span();
+        let started = Instant::now();
+        // One request at a time: the gate is held for the request, and for nothing else.
+        let answer = {
+            let state = app.state::<AppState>();
+            let _gate = state
+                .link
+                .poll_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            client.status(&poll_trace)
+        };
+        match answer {
+            Ok(status) => {
+                failures = 0;
+                match status.state {
+                    VaultLinkState::Pending => logger.debug(
+                        "link",
+                        "link_poll_pending",
+                        &poll_trace,
+                        elapsed_ms(started),
+                        json!({}),
+                    ),
+                    VaultLinkState::Linked => {
+                        on_linked(
+                            app,
+                            generation,
+                            status.access.as_ref(),
+                            &poll_trace,
+                            started,
+                        );
+                        return;
+                    }
+                    VaultLinkState::Expired => {
+                        if with_memory(app, |m| m.finish(generation, Phase::Expired)) {
+                            logger.info(
+                                "link",
+                                "link_expired",
+                                &poll_trace,
+                                elapsed_ms(started),
+                                json!({}),
+                            );
+                        }
+                        return;
+                    }
+                }
+            }
+            Err(err) => {
+                failures += 1;
+                logger.warn(
+                    "link",
+                    "link_poll_failed",
+                    &poll_trace,
+                    elapsed_ms(started),
+                    json!({
+                        "failures": failures,
+                        "error": err.to_string(),
+                        "status": err.status_code(),
+                        "code": err.error_code(),
+                    }),
+                );
+                if failures >= MAX_POLL_FAILURES {
+                    if with_memory(app, |m| m.finish(generation, Phase::Offline)) {
+                        logger.error(
+                            "link",
+                            "link_offline",
+                            &poll_trace,
+                            0,
+                            json!({ "failures": failures }),
+                        );
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// The browser confirmed the code. The PC is an account now, with the Vault's limits, even when the player cancelled
+/// meanwhile: the Vault has linked it.
+fn on_linked(
+    app: &AppHandle,
+    generation: u64,
+    access: Option<&GuestAccess>,
+    trace: &TraceContext,
+    started: Instant,
+) {
+    activation::record_account(app, true);
+    if let Some(state) = guest::state_from_access(access) {
+        background::set_guest(app, Some(state));
+    }
+    if with_memory(app, |m| m.finish(generation, Phase::Linked)) {
+        logger_of(app).info("link", "link_linked", trace, elapsed_ms(started), json!({}));
+    }
+}
+
+/// The state of the sign in, for the window's poll. Reads memory only: the thread does the asking.
+#[tauri::command]
+pub fn poll_link_status(app: AppHandle) -> Result<LinkStatusOut, String> {
+    let phase = with_memory(&app, |m| m.effective(Instant::now()));
+    Ok(LinkStatusOut {
+        state: poll_name(phase),
+    })
+}
+
+/// Stops the sign in: the thread stops, and the code is no longer waited for. The Vault lets it expire.
+#[tauri::command]
+pub fn cancel_link(app: AppHandle) -> Result<(), String> {
+    let was_waiting = with_memory(&app, |m| {
+        let waiting = m.effective(Instant::now()) == Phase::Waiting;
+        m.end_with(Phase::Idle);
+        waiting
+    });
+    if was_waiting {
+        logger_of(&app).info("link", "link_cancelled", &TraceContext::new(), 0, json!({}));
+    }
+    Ok(())
+}
+
+/// The licence of this PC and the sign in, for the window. Its fetch limits come from the last answer of the Vault.
+#[tauri::command]
+pub fn get_account_status(app: AppHandle) -> Result<AccountStatusOut, String> {
+    let (phase, code, provider) = with_memory(&app, |m| {
+        (
+            m.effective(Instant::now()),
+            m.code.clone(),
+            m.provider.clone(),
+        )
+    });
+    Ok(AccountStatusOut {
+        kind: activation::access_kind(&app),
+        provider,
+        access: background::guest_state(&app).as_ref().map(access_out),
+        link_state: link_state_name(phase),
+        link_code: if phase == Phase::Waiting { code } else { None },
+    })
+}
+
+/// Signs out: the Vault moves this PC back to a guest licence, and the window returns to the visitor state.
+#[tauri::command]
+pub async fn unlink_account(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || unlink_blocking(&app))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+fn unlink_blocking(app: &AppHandle) -> Result<(), String> {
+    let logger = logger_of(app);
+    let trace = TraceContext::new();
+    let client = client_for(app, &logger, &trace).inspect_err(|err| {
+        logger.error("link", "unlink_failed", &trace, 0, json!({ "error": err }));
+    })?;
+    let started = Instant::now();
+    client.unlink(&trace.child_span()).map_err(|err| {
+        logger.error(
+            "link",
+            "unlink_failed",
+            &trace,
+            elapsed_ms(started),
+            json!({ "error": err.to_string(), "status": err.status_code(), "code": err.error_code() }),
+        );
+        err.to_string()
+    })?;
+    with_memory(app, |m| m.end_with(Phase::Idle));
+    activation::record_account(app, false);
+    background::forget_guest(app);
+    logger.info(
+        "link",
+        "unlink_done",
+        &trace,
+        elapsed_ms(started),
+        json!({}),
+    );
+    Ok(())
+}
+
+/// Opens the account page without a code: the "manage my PCs" button of a refused link.
+#[tauri::command]
+pub fn open_account_page(app: AppHandle) -> Result<(), String> {
+    open_in_browser(&account_url(None)).inspect_err(|err| {
+        logger_of(&app).error(
+            "link",
+            "account_page_failed",
+            &TraceContext::new(),
+            0,
+            json!({ "error": err }),
+        );
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOST: &str = "https://agioah.com";
+
+    fn deadline_in(secs: u64) -> Instant {
+        Instant::now() + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn the_address_is_built_from_the_constant_host_and_the_code_only() {
+        assert_eq!(
+            account_url(Some("ABCD-2345")),
+            format!("{HOST}/account?link=ABCD-2345")
+        );
+        assert_eq!(account_url(None), format!("{HOST}/account"));
+    }
+
+    #[test]
+    fn a_code_with_anything_but_letters_digits_and_dashes_is_refused() {
+        assert!(is_link_code("ABCD-2345"));
+        assert!(!is_link_code(""));
+        assert!(!is_link_code("ABCD&evil=1"));
+        assert!(!is_link_code("AB CD"));
+        assert!(!is_link_code(&"A".repeat(MAX_CODE_LENGTH + 1)));
+    }
+
+    #[test]
+    fn a_new_code_gets_a_new_generation_and_the_old_one_stops() {
+        let mut memory = LinkMemory::default();
+        let first = memory.begin(
+            "AAAA-1111".to_owned(),
+            "discord".to_owned(),
+            deadline_in(600),
+        );
+        assert!(memory.is_current(first));
+        let second = memory.begin(
+            "BBBB-2222".to_owned(),
+            "google".to_owned(),
+            deadline_in(600),
+        );
+        assert!(!memory.is_current(first), "the old poll must stop");
+        assert!(memory.is_current(second));
+        assert!(
+            !memory.finish(first, Phase::Linked),
+            "an old poll cannot set the result"
+        );
+        assert!(memory.finish(second, Phase::Linked));
+        assert_eq!(memory.effective(Instant::now()), Phase::Linked);
+    }
+
+    #[test]
+    fn cancel_ends_the_wait_and_a_late_answer_is_dropped() {
+        let mut memory = LinkMemory::default();
+        let generation = memory.begin(
+            "AAAA-1111".to_owned(),
+            "discord".to_owned(),
+            deadline_in(600),
+        );
+        memory.end_with(Phase::Idle);
+        assert!(!memory.is_current(generation));
+        assert!(!memory.finish(generation, Phase::Linked));
+        assert_eq!(memory.effective(Instant::now()), Phase::Idle);
+    }
+
+    #[test]
+    fn a_code_past_its_deadline_reads_as_expired_before_the_thread_says_so() {
+        let mut memory = LinkMemory::default();
+        let past = Instant::now();
+        let generation = memory.begin("AAAA-1111".to_owned(), "discord".to_owned(), past);
+        assert_eq!(
+            memory.effective(Instant::now() + Duration::from_secs(1)),
+            Phase::Expired
+        );
+        assert!(memory.finish(generation, Phase::Expired));
+        assert_eq!(memory.effective(Instant::now()), Phase::Expired);
+    }
+
+    #[test]
+    fn a_waiting_code_is_not_expired_before_its_deadline() {
+        let mut memory = LinkMemory::default();
+        memory.begin(
+            "AAAA-1111".to_owned(),
+            "discord".to_owned(),
+            deadline_in(600),
+        );
+        assert_eq!(memory.effective(Instant::now()), Phase::Waiting);
+    }
+
+    #[test]
+    fn the_window_names_match_the_states_it_handles() {
+        assert_eq!(poll_name(Phase::Waiting), "pending");
+        assert_eq!(poll_name(Phase::Linked), "linked");
+        assert_eq!(poll_name(Phase::Expired), "expired");
+        assert_eq!(poll_name(Phase::MaxDevices), "max_devices_reached");
+        assert_eq!(poll_name(Phase::Offline), "offline");
+        assert_eq!(link_state_name(Phase::Waiting), Some("waiting"));
+        assert_eq!(link_state_name(Phase::MaxDevices), Some("max_devices"));
+        assert_eq!(link_state_name(Phase::Offline), Some("offline"));
+        assert_eq!(link_state_name(Phase::Linked), None);
+        assert_eq!(link_state_name(Phase::Idle), None);
+    }
+
+    #[test]
+    fn a_linked_account_shows_its_window_with_the_times_of_the_vault() {
+        let state = guest::state_from_access(Some(&GuestAccess {
+            plan: "free".to_owned(),
+            kind: "account".to_owned(),
+            fetches_limit: Some(2),
+            fetches_left: Some(1),
+            last_fetch_at: Some("2026-12-25T08:00:00Z".to_owned()),
+            next_fetch_at: None,
+            period_seconds: Some(3600),
+        }))
+        .expect("account state");
+        let out = access_out(&state);
+        assert_eq!(out.fetches_limit, Some(2));
+        assert_eq!(out.period_seconds, Some(3600));
+        assert_eq!(out.last_fetch_at.as_deref(), Some("2026-12-25T08:00:00Z"));
+        assert_eq!(out.next_fetch_at, None);
+    }
+}

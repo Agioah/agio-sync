@@ -164,7 +164,7 @@ pub fn set_guest(app: &AppHandle, guest: Option<GuestState>) {
 }
 
 /// The guest state last read, if this PC is a guest.
-fn guest_state(app: &AppHandle) -> Option<GuestState> {
+pub(crate) fn guest_state(app: &AppHandle) -> Option<GuestState> {
     let state = app.state::<AppState>();
     let locked = lock_runtime(&state, &state.logger);
     locked.and_then(|runtime| runtime.guest.clone())
@@ -209,6 +209,14 @@ fn guest_gated_sync(
     }
     let client = crate::update::bridge_client(base.to_owned(), logger)?;
     let manifest = client.fetch_manifest_traced(token, machine_id, &trace.child_span())?;
+    // The Vault's answer is the truth about the licence: a link made or undone on the website shows up here too.
+    if let Some(access) = manifest.access.as_ref() {
+        match access.kind.as_str() {
+            "account" => crate::activation::record_account(app, true),
+            "guest" => crate::activation::record_account(app, false),
+            _ => {}
+        }
+    }
     let state = guest::state_from_access(manifest.access.as_ref());
     set_guest(app, state.clone());
     if let Some(until) = state.and_then(|state| guest::wait_until(Utc::now(), &state, automatic)) {
@@ -338,8 +346,8 @@ fn run_pass_inner(app: &AppHandle, schedule: ScheduleMode) -> PassReport {
                 Ok(None) => {}
                 Err(err @ ApiError::GuestLimit { .. }) => {
                     let now = Utc::now();
-                    let limit = guest_state(app).and_then(|s| s.fetches_limit);
-                    let state = guest::state_after_limit(now, &err, limit);
+                    let previous = guest_state(app);
+                    let state = guest::state_after_limit(now, &err, previous.as_ref());
                     let until = state.as_ref().and_then(|s| s.next_fetch_at).unwrap_or(now);
                     set_guest(app, state);
                     return finish(
@@ -427,8 +435,8 @@ fn run_pass_inner(app: &AppHandle, schedule: ScheduleMode) -> PassReport {
                     Err(err @ ApiError::GuestLimit { .. }) => {
                         // Not an error: the Vault refused a fetch of this guest. The prices stay, the time is shown.
                         let now = Utc::now();
-                        let limit = guest_state(app).and_then(|s| s.fetches_limit);
-                        let state = guest::state_after_limit(now, &err, limit);
+                        let previous = guest_state(app);
+                        let state = guest::state_after_limit(now, &err, previous.as_ref());
                         let until = state.as_ref().and_then(|s| s.next_fetch_at).unwrap_or(now);
                         set_guest(app, state);
                         (PassReport::fetch_waiting(started_at, until), None)

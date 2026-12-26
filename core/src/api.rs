@@ -138,7 +138,16 @@ pub enum ExtrasFetch {
 
 #[derive(Debug, Deserialize)]
 struct ErrorEnvelope {
-    error: Option<ErrorBody>,
+    error: Option<ErrorField>,
+}
+
+/// The Vault answers an error in two shapes: `{"error":{"code":..,"message":..}}` on the device and export routes, and
+/// `{"error":"code"}` on the link, guest and update routes. Both carry the same code.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum ErrorField {
+    Text(String),
+    Body(ErrorBody),
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,9 +187,9 @@ pub enum ApiError {
     #[error("update required: the latest version is {latest_version}")]
     UpdateRequired { latest_version: String },
 
-    /// A guest is over its price-fetch limit (HTTP 429). `code` is `guest_limit_reached` (the fetch limit) or
-    /// `guest_ip_limit_reached` (the cap on new guest licences of the address). It is not an error for the player: the
-    /// app waits. `next_fetch_at` is the RFC 3339 time the Vault names, `retry_after_secs` the Retry-After header.
+    /// A guest is over its price-fetch limit (HTTP 429). `code` is `guest_limit_reached` (the fetch limit),
+    /// `guest_ip_limit_reached` (the cap on new guest licences of the address) or `limit_reached` (a linked account's
+    /// window). It is not an error for the player: the app waits. `next_fetch_at` is the RFC 3339 time the Vault names, `retry_after_secs` the Retry-After header.
     #[error("guest limit reached ({code})")]
     GuestLimit {
         code: String,
@@ -483,6 +492,8 @@ pub(crate) fn update_required_version(body: &[u8]) -> Option<String> {
 /// The `error` values of a guest's 429 (see `ApiError::GuestLimit`).
 pub const GUEST_LIMIT_CODE: &str = "guest_limit_reached";
 pub const GUEST_IP_LIMIT_CODE: &str = "guest_ip_limit_reached";
+/// The `error` of a linked account's 429: its fetch window (two an hour) is full. It is a fetch limit like a guest's.
+pub const ACCOUNT_LIMIT_CODE: &str = "limit_reached";
 
 /// The guest limit of a 429 answer: its `error` is one of the guest codes. The time comes from `access.next_fetch_at`
 /// when the body has it. Any other 429 is a generic status error.
@@ -496,7 +507,7 @@ pub(crate) fn guest_limit_error(
     }
     let value = serde_json::from_slice::<serde_json::Value>(body).ok()?;
     let code = value.get("error")?.as_str()?;
-    if code != GUEST_LIMIT_CODE && code != GUEST_IP_LIMIT_CODE {
+    if ![GUEST_LIMIT_CODE, GUEST_IP_LIMIT_CODE, ACCOUNT_LIMIT_CODE].contains(&code) {
         return None;
     }
     let next_fetch_at = value
@@ -530,16 +541,11 @@ pub(crate) fn map_http_error_with(
         }
     }
     let envelope = serde_json::from_slice::<ErrorEnvelope>(body).ok();
+    let reason = || status.canonical_reason().unwrap_or("http error").to_owned();
     let (code, message) = match envelope.and_then(|e| e.error) {
-        Some(err) => (
-            err.code,
-            err.message
-                .unwrap_or_else(|| status.canonical_reason().unwrap_or("http error").to_owned()),
-        ),
-        None => (
-            None,
-            status.canonical_reason().unwrap_or("http error").to_owned(),
-        ),
+        Some(ErrorField::Body(err)) => (err.code, err.message.unwrap_or_else(reason)),
+        Some(ErrorField::Text(code)) => (Some(code), reason()),
+        None => (None, reason()),
     };
 
     let code_num = status.as_u16();
@@ -597,6 +603,58 @@ mod guest_limit_tests {
         let body = br#"{"error":"rate_limited"}"#;
         let err = map_http_error_with(StatusCode::TOO_MANY_REQUESTS, body, Some(60));
         assert!(matches!(err, ApiError::HttpStatus { status: 429, .. }));
+    }
+}
+
+#[cfg(test)]
+mod error_shape_tests {
+    use super::*;
+
+    #[test]
+    fn a_string_error_keeps_its_code_on_the_link_routes() {
+        let body = br#"{"error":"max_devices_reached"}"#;
+        let err = map_http_error(StatusCode::FORBIDDEN, body);
+        assert!(matches!(
+            &err,
+            ApiError::HttpStatus { status: 403, code: Some(code), .. } if code == "max_devices_reached"
+        ));
+    }
+
+    #[test]
+    fn an_object_error_keeps_its_code_and_message() {
+        let body = br#"{"error":{"code":"unauthorized","message":"Unauthorized."}}"#;
+        let err = map_http_error(StatusCode::UNAUTHORIZED, body);
+        assert!(matches!(
+            &err,
+            ApiError::Unauthorized { status: 401, code: Some(code), message }
+                if code == "unauthorized" && message == "Unauthorized."
+        ));
+    }
+
+    #[test]
+    fn a_null_or_missing_error_has_no_code() {
+        let err = map_http_error(StatusCode::BAD_GATEWAY, br#"{"error":null}"#);
+        assert!(matches!(err, ApiError::HttpStatus { code: None, .. }));
+        let err = map_http_error(StatusCode::BAD_GATEWAY, b"not json");
+        assert!(matches!(err, ApiError::HttpStatus { code: None, .. }));
+    }
+}
+
+#[cfg(test)]
+mod account_limit_tests {
+    use super::*;
+
+    #[test]
+    fn an_account_window_429_is_a_fetch_limit_with_its_time() {
+        let body = br#"{"error":"limit_reached","access":{"plan":"free","kind":"account","fetches_left":0,"next_fetch_at":"2026-12-25T11:00:00Z"}}"#;
+        let err = map_http_error_with(StatusCode::TOO_MANY_REQUESTS, body, Some(600));
+        assert!(matches!(
+            &err,
+            ApiError::GuestLimit { code, next_fetch_at, retry_after_secs }
+                if code == "limit_reached"
+                    && next_fetch_at.as_deref() == Some("2026-12-25T11:00:00Z")
+                    && *retry_after_secs == Some(600)
+        ));
     }
 }
 
