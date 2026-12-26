@@ -89,7 +89,7 @@
   let detected = { ...(detection[state] || detection.ready), ...addon };
 
   const start = now();
-  const guest = state === "guest" || state === "first-run";
+  const guest = ["guest", "first-run"].includes(state) || (state.startsWith("signin-") && state !== "signin-done");
   const accountState = {
     kind: guest ? "guest" : "account",
     provider: guest ? null : "discord",
@@ -163,6 +163,9 @@
     created_unix: start - days * 86400 - 3600,
     size: (412 - index * 9) * 1024,
   }));
+
+  let polls = 0;
+  let linking = null;
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const emit = (event, payload) =>
@@ -248,13 +251,26 @@
       };
     },
     get_account_status: () => structuredClone(accountState),
-    start_link: () => ({
-      code: "ABCD-2345",
-      url: "https://example.invalid/account?link=ABCD-2345",
-      expires_in: 600,
-      poll_seconds: 3,
-    }),
-    poll_link_status: () => ({ state: "pending", access: accountState.access }),
+    start_link: ({ provider }) => {
+      polls = 0;
+      linking = provider;
+      return {
+        code: "ABCD-2345",
+        url: "https://example.invalid/account?link=ABCD-2345",
+        expires_in: 600,
+        poll_seconds: 3,
+      };
+    },
+    // The third answer says that the browser confirmed, so the whole flow can be walked with sample data.
+    poll_link_status: () => {
+      polls += 1;
+      if (polls < 3) return { state: "pending", access: accountState.access };
+      accountState.kind = "account";
+      accountState.provider = linking;
+      accountState.link_state = null;
+      runtime.next_sync_utc = iso(now() + 18 * 60);
+      return { state: "linked", access: accountState.access };
+    },
     cancel_link: () => ({ ok: true }),
     unlink_account: () => {
       accountState.kind = "guest";
@@ -301,7 +317,7 @@
   window.AGIO_CHANNEL = "prod";
   if (state === "options") {
     window.AGIO_INITIAL_VIEW = { view: "options" };
-  } else if (state === "signin-choose") {
-    window.AGIO_INITIAL_VIEW = { view: "main", mode: "signin-choose" };
+  } else if (state === "signin-choose" || state === "signin-done") {
+    window.AGIO_INITIAL_VIEW = { view: "main", mode: state };
   }
 })();

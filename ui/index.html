@@ -52,13 +52,18 @@
             <p id="main-account" class="account-line"></p>
           </section>
 
-          <!-- First run (one screen) -->
-          <section id="panel-first-run" class="state-card hidden">
+          <!-- First run (one screen, the providers are already here) -->
+          <section id="panel-first-run" class="state-card signin hidden">
             <h1 class="title-lg" data-i18n="first_run.title">Bienvenido a Agio Sync</h1>
-            <p class="desc" data-i18n="first_run.body">Inicia sesión para 2 actualizaciones por hora o sigue sin cuenta.</p>
+            <p class="desc" data-i18n="signin.choose_body">Con una cuenta, tus precios se actualizan más seguido.</p>
+            <dl class="plans">
+              <div><dt data-i18n="signin.plan_guest">Sin cuenta</dt><dd data-i18n="signin.plan_guest_value">2 al día</dd></div>
+              <div class="best"><dt data-i18n="signin.plan_account">Con cuenta</dt><dd data-i18n="signin.plan_account_value">2 por hora</dd></div>
+            </dl>
             <div class="state-actions">
-              <button id="btn-fr-signin" class="btn primary block" type="button" data-i18n="main.sign_in">Iniciar sesión</button>
-              <button id="btn-fr-guest" class="btn block" type="button" data-i18n="first_run.continue_guest">Seguir sin cuenta</button>
+              <button id="btn-fr-discord" class="btn block discord" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg><span data-i18n="signin.discord">Continuar con Discord</span></button>
+              <button id="btn-fr-google" class="btn block google" type="button"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844a4.14 4.14 0 0 1-1.796 2.716v2.259h2.908c1.702-1.567 2.684-3.875 2.684-6.615z"/><path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332z"/><path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z"/></svg><span data-i18n="signin.google">Continuar con Google</span></button>
+              <button id="btn-fr-guest" class="btn quiet block" type="button" data-i18n="first_run.continue_guest">Seguir sin cuenta</button>
             </div>
             <div class="share-inline">
               <span data-i18n="first_run.share_label" data-i18n-title="first_run.share_tip">Compartir mis escaneos</span>
@@ -67,28 +72,47 @@
           </section>
 
           <!-- Sign in: choose provider -->
-          <section id="panel-signin-choose" class="state-card hidden">
-            <h1 class="title-lg" data-i18n="signin.choose_title">Iniciar sesión</h1>
-            <p class="desc" data-i18n="signin.choose_body">Se abrirá tu navegador para conectar este equipo.</p>
+          <section id="panel-signin-choose" class="state-card signin hidden">
+            <h1 class="title-lg" data-i18n="signin.choose_title">Inicia sesión</h1>
+            <p class="desc" data-i18n="signin.choose_body">Con una cuenta, tus precios se actualizan más seguido.</p>
+            <dl class="plans">
+              <div><dt data-i18n="signin.plan_guest">Sin cuenta</dt><dd data-i18n="signin.plan_guest_value">2 al día</dd></div>
+              <div class="best"><dt data-i18n="signin.plan_account">Con cuenta</dt><dd data-i18n="signin.plan_account_value">2 por hora</dd></div>
+            </dl>
             <div class="state-actions">
-              <button id="btn-signin-discord" class="btn primary block" type="button" data-i18n="signin.discord">Continuar con Discord</button>
-              <button id="btn-signin-google" class="btn block" type="button" data-i18n="signin.google">Continuar con Google</button>
-              <button id="btn-signin-cancel-choose" class="btn ghost block" type="button" data-i18n="signin.cancel">Cancelar</button>
+              <button id="btn-signin-discord" class="btn block discord" type="button"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg><span data-i18n="signin.discord">Continuar con Discord</span></button>
+              <button id="btn-signin-google" class="btn block google" type="button"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844a4.14 4.14 0 0 1-1.796 2.716v2.259h2.908c1.702-1.567 2.684-3.875 2.684-6.615z"/><path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332z"/><path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z"/></svg><span data-i18n="signin.google">Continuar con Google</span></button>
+              <button id="btn-signin-cancel-choose" class="btn quiet block" type="button" data-i18n="signin.not_now">Ahora no</button>
             </div>
+            <p class="fine" data-i18n="signin.privacy">No guardamos tu correo, tu nombre ni tu contraseña.</p>
           </section>
 
           <!-- Sign in: waiting with link code -->
-          <section id="panel-signin-waiting" class="state-card hidden">
-            <h1 class="title-md" data-i18n="signin.waiting_title">Confirma en tu navegador</h1>
-            <p class="desc" data-i18n="signin.waiting_body">Compara este código antes de aprobar este equipo.</p>
-            <div id="signin-code" class="code-box" aria-live="polite">----</div>
+          <section id="panel-signin-waiting" class="state-card signin hidden">
+            <div class="link-art" aria-hidden="true"><span class="tile"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span class="dots"><i></i><i></i><i></i></span><span class="tile"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></svg></span></div>
+            <h1 class="title-lg" data-i18n="signin.waiting_title">Confirma en tu navegador</h1>
+            <p class="desc" data-i18n="signin.waiting_body">Si ves este mismo código en agioah.com, pulsa «Conectar esta PC».</p>
+            <div id="signin-code" class="code-box" role="text"></div>
+            <p class="fine"><span data-i18n="signin.waiting_status">Esperando tu confirmación…</span> <span id="signin-left"></span></p>
             <div class="state-actions">
-              <button id="btn-signin-cancel-wait" class="btn ghost block" type="button" data-i18n="signin.cancel">Cancelar</button>
+              <button id="btn-signin-reopen" class="btn block" type="button" data-i18n="signin.reopen">Abrir el navegador otra vez</button>
+              <button id="btn-signin-cancel-wait" class="btn quiet block" type="button" data-i18n="signin.cancel">Cancelar</button>
+            </div>
+          </section>
+
+          <!-- Sign in: this PC is linked -->
+          <section id="panel-signin-done" class="state-card signin hidden" role="status">
+            <span class="tile good"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            <h1 class="title-lg" data-i18n="signin.done_title">Equipo conectado</h1>
+            <p class="desc" data-i18n="signin.done_body">Ahora tienes 2 actualizaciones de precios por hora.</p>
+            <div class="state-actions">
+              <button id="btn-signin-done" class="btn primary block" type="button" data-i18n="signin.done_action">Ver mis precios</button>
             </div>
           </section>
 
           <!-- Single-sentence problem panel (replaces main view when something needs action) -->
           <section id="panel-problem" class="state-card hidden" role="alert">
+            <span id="problem-icon" class="tile bad hidden" aria-hidden="true"></span>
             <h1 id="problem-title" class="title-md"></h1>
             <p id="problem-body" class="desc"></p>
             <div id="problem-ruleset-picker" class="pickers hidden">

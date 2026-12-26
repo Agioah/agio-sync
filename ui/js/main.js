@@ -14,8 +14,11 @@
   let account = null;
   let missingAccounts = [];
   let chosenRuleset = "normal";
-  let uiMode = "auto"; // "auto" | "signin-choose" | "signin-waiting" | "signin-expired" | "signin-max-devices" | "signin-offline"
+  let uiMode = "auto"; // "auto" | "signin-choose" | "signin-waiting" | "signin-done" | "signin-expired" | "signin-max-devices" | "signin-offline"
   let linkCode = "";
+  let linkProvider = null;
+  let linkEndsAt = 0; // ms; 0 when the time left is not known
+  let countdownTimer = null;
   let pollTimer = null;
   let syncing = false;
 
@@ -46,14 +49,42 @@
   }
 
   function hideAllPanels() {
-    for (const id of ["update-strip", "panel-ready", "panel-first-run", "panel-signin-choose", "panel-signin-waiting", "panel-problem"]) {
+    for (const id of ["update-strip", "panel-ready", "panel-first-run", "panel-signin-choose", "panel-signin-waiting", "panel-signin-done", "panel-problem"]) {
       $(id).classList.add("hidden");
     }
     showMessage($("main-message"), "");
   }
 
-  function showProblem({ title, body, primaryText, onPrimary, secondaryText, onSecondary, showRuleset }) {
+  const PROBLEM_ICONS = {
+    clock: '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+    devices: '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="13" height="10" rx="1.5"/><path d="M6 18h6M9 14v4M18.5 9h1a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H16"/></svg>',
+    offline: '<svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l16 16M8.5 15.5a5 5 0 0 1 6.4-.5M5 12a10 10 0 0 1 4.6-2.6M13.5 9.1A10 10 0 0 1 19 12M12 19h.01"/></svg>',
+  };
+
+  // The code in two groups of tiles, easy to compare with the one of the website.
+  function renderCode() {
+    const box = $("signin-code");
+    box.setAttribute("aria-label", linkCode);
+    box.replaceChildren(
+      ...[...linkCode].map((char) => {
+        const cell = document.createElement(char === "-" ? "i" : "b");
+        cell.setAttribute("aria-hidden", "true");
+        cell.textContent = char === "-" ? "" : char;
+        return cell;
+      }),
+    );
+  }
+
+  function renderTimeLeft() {
+    const seconds = Math.max(0, Math.round((linkEndsAt - Date.now()) / 1000));
+    const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    $("signin-left").textContent = linkEndsAt ? t("signin.time_left", { time }) : "";
+  }
+
+  function showProblem({ icon, title, body, primaryText, onPrimary, secondaryText, onSecondary, showRuleset }) {
     $("panel-problem").classList.remove("hidden");
+    $("problem-icon").classList.toggle("hidden", !icon);
+    $("problem-icon").innerHTML = icon ? PROBLEM_ICONS[icon] : "";
     $("problem-title").textContent = title;
     $("problem-body").textContent = body;
     const primary = $("btn-problem-primary");
@@ -137,12 +168,18 @@
       return;
     }
     if (uiMode === "signin-waiting") {
-      $("signin-code").textContent = linkCode || "----";
+      renderCode();
+      renderTimeLeft();
       $("panel-signin-waiting").classList.remove("hidden");
+      return;
+    }
+    if (uiMode === "signin-done") {
+      $("panel-signin-done").classList.remove("hidden");
       return;
     }
     if (uiMode === "signin-expired") {
       showProblem({
+        icon: "clock",
         title: t("signin.expired_title"),
         body: t("signin.expired_body"),
         primaryText: t("signin.retry"),
@@ -160,6 +197,7 @@
     }
     if (uiMode === "signin-max-devices") {
       showProblem({
+        icon: "devices",
         title: t("signin.max_devices_title"),
         body: t("signin.max_devices_body"),
         primaryText: t("signin.manage_pcs"),
@@ -176,6 +214,7 @@
     }
     if (uiMode === "signin-offline") {
       showProblem({
+        icon: "offline",
         title: t("signin.offline_title"),
         body: t("signin.offline_body"),
         primaryText: t("signin.retry"),
@@ -350,9 +389,16 @@
       clearInterval(pollTimer);
       pollTimer = null;
     }
+    if (countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = null;
+    }
+    linkEndsAt = 0;
   }
 
   async function startLink(provider) {
+    stopPolling();
+    linkProvider = provider;
     try {
       const res = await invoke("start_link", { provider });
       if (res && res.error === "max_devices_reached") {
@@ -367,8 +413,9 @@
       }
       linkCode = res.code;
       uiMode = "signin-waiting";
+      linkEndsAt = res.expires_in ? Date.now() + res.expires_in * 1000 : 0;
+      countdownTimer = setInterval(renderTimeLeft, 1000);
       render();
-      stopPolling();
       pollTimer = setInterval(async () => {
         try {
           const status = await invoke("poll_link_status");
@@ -377,7 +424,7 @@
             if (settings && !settings.setup_done) {
               await invoke("set_setup_done");
             }
-            uiMode = "auto";
+            uiMode = "signin-done";
             await refresh();
           } else if (status.state === "expired") {
             stopPolling();
@@ -414,10 +461,8 @@
   function bindEvents() {
     $("btn-sync").addEventListener("click", handleSyncNow);
     $("btn-update-install").addEventListener("click", handleInstallUpdate);
-    $("btn-fr-signin").addEventListener("click", () => {
-      uiMode = "signin-choose";
-      render();
-    });
+    $("btn-fr-discord").addEventListener("click", () => startLink("discord"));
+    $("btn-fr-google").addEventListener("click", () => startLink("google"));
     $("btn-fr-guest").addEventListener("click", async () => {
       try {
         await invoke("register_guest");
@@ -440,6 +485,18 @@
       render();
     });
     $("btn-signin-cancel-wait").addEventListener("click", cancelLink);
+    // Asks for a new code: the browser opens again with it, and the old one stops counting here.
+    $("btn-signin-reopen").addEventListener("click", () => {
+      if (linkProvider) startLink(linkProvider);
+      else {
+        uiMode = "signin-choose";
+        render();
+      }
+    });
+    $("btn-signin-done").addEventListener("click", () => {
+      uiMode = "auto";
+      render();
+    });
   }
 
   async function start() {
