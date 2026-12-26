@@ -10,6 +10,20 @@ const DEV_FALLBACK_URL: &str = "http://127.0.0.1:8000";
 const CHANNEL_ENV: &str = "AGIO_SYNC_CHANNEL";
 const CHANNELS: [&str; 2] = ["prod", "dev"];
 
+/// Whether the authority of an address (everything after `http://`) names this machine.
+fn is_loopback_authority(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = if let Some(bracketed) = authority.strip_prefix('[') {
+        bracketed.split(']').next().unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed={VAULT_URL_ENV}");
     println!("cargo:rerun-if-env-changed={CHANNEL_ENV}");
@@ -23,7 +37,7 @@ fn main() {
         Some(url) => url,
         None if profile == "release" => panic!(
             "{VAULT_URL_ENV} is not set. A release build embeds the Agio Vault URL at build time: \
-             set {VAULT_URL_ENV} to the address of your Agio Vault (http:// or https://) and build again."
+             set {VAULT_URL_ENV} to the https:// address of your Agio Vault and build again."
         ),
         None => {
             println!(
@@ -33,8 +47,22 @@ fn main() {
         }
     };
 
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        panic!("{VAULT_URL_ENV} must start with http:// or https://");
+    // A release build talks to https:// only. A debug build may also use http:// to a loopback address (the developer's
+    // own server); any other plain http:// address is refused in every build.
+    let plain_loopback_ok = profile != "release";
+    let plain_loopback = url.starts_with("http://")
+        && plain_loopback_ok
+        && is_loopback_authority(&url["http://".len()..]);
+    if !(url.starts_with("https://") || plain_loopback) {
+        panic!(
+            "{VAULT_URL_ENV} must be an https:// address (plain http:// is only accepted for a loopback address \
+             in a debug build)"
+        );
+    }
+    if plain_loopback {
+        println!(
+            "cargo:warning={VAULT_URL_ENV} is plain http to a loopback address; debug builds only"
+        );
     }
     println!("cargo:rustc-env={VAULT_URL_ENV}={url}");
 

@@ -1,5 +1,5 @@
 use chrono::{SecondsFormat, Utc};
-use rand::RngCore;
+use rand::Rng;
 use serde::Serialize;
 use serde_json::Value;
 use std::io::{self, Write};
@@ -43,7 +43,7 @@ impl Default for TraceContext {
 
 fn random_hex_non_zero<const N: usize>() -> String {
     let mut bytes = [0u8; N];
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     loop {
         rng.fill_bytes(&mut bytes);
         if bytes.iter().any(|&b| b != 0) {
@@ -53,7 +53,7 @@ fn random_hex_non_zero<const N: usize>() -> String {
     encode_lower_hex(&bytes)
 }
 
-fn encode_lower_hex(bytes: &[u8]) -> String {
+pub(crate) fn encode_lower_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {

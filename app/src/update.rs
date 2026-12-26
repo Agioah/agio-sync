@@ -151,6 +151,12 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
+/// Whether an update the Vault offers may be installed over this build: it must be a newer version. An older, equal or
+/// unreadable version is refused.
+pub fn offer_is_installable(offered: &str, current: &str) -> bool {
+    is_newer(offered, current)
+}
+
 /// The updater endpoint on the Vault base URL, with the current version left for the updater to fill in.
 pub fn update_url(base: &str) -> String {
     format!("{base}{UPDATE_PATH}?current={{{{current_version}}}}")
@@ -396,6 +402,18 @@ async fn run_install(app: &AppHandle, logger: &Logger, trace: &TraceContext) -> 
         elapsed_ms(check_started),
         json!({ "result": "update_available", "version": update.version }),
     );
+    // The installer must be newer than this build: an older or equal version is never installed. The updater also
+    // checks the version and the signature of the installer before it runs it.
+    if !offer_is_installable(&update.version, &update.current_version) {
+        return Err(fail(
+            app,
+            logger,
+            trace,
+            "version",
+            "the offered version is not newer than this build",
+            check_started,
+        ));
+    }
 
     let install_started = Instant::now();
     logger.info(
@@ -511,6 +529,20 @@ mod tests {
         assert!(!is_newer("v0.12.2", "0.12.1"));
         assert!(!is_newer("0.12.2", "garbage"));
         assert!(!is_newer("0.12.2", ""));
+    }
+
+    #[test]
+    fn an_older_or_equal_offer_is_never_installed() {
+        assert!(offer_is_installable("0.12.12", "0.12.11"));
+        assert!(!offer_is_installable("0.12.10", "0.12.11"), "a downgrade");
+        assert!(
+            !offer_is_installable("0.12.11", "0.12.11"),
+            "the same version"
+        );
+        assert!(
+            !offer_is_installable("v0.12.12", "0.12.11"),
+            "an unreadable version"
+        );
     }
 
     #[test]

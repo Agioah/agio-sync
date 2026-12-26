@@ -3,7 +3,6 @@ use crate::download_choice::{house_shown, HistoryRange, HouseChoice};
 use crate::layout::{AddonFile, OutputLayout};
 use crate::logging::{Logger, TraceContext};
 use chrono::{DateTime, Local, NaiveDate, SecondsFormat, TimeZone, Timelike, Utc};
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Number, Value as JsonValue};
 use std::collections::BTreeMap;
@@ -247,7 +246,7 @@ pub fn atomic_write(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("output");
-    let nonce: u32 = rand::thread_rng().gen();
+    let nonce: u32 = rand::random();
     let tmp_name = format!(".{file_name}.{}.{nonce:08x}.tmp", std::process::id());
     let tmp_path = parent.join(&tmp_name);
 

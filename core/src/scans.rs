@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use flate2::{write::GzEncoder, Compression};
-use rand::RngCore;
+use rand::Rng;
 use reqwest::blocking::Client;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use thiserror::Error;
 
 use crate::bridge::MACHINE_ID_HEADER;
 use crate::config::SecretToken;
+use crate::http::{self, MAX_JSON_BYTES};
 use crate::logging::{LogLevel, Logger, TraceContext};
 use crate::writer::atomic_write;
 
@@ -222,7 +223,7 @@ pub fn hmac_sha256_hex(secret: &[u8], message: &[u8]) -> String {
 
 pub fn generate_nonce() -> String {
     let mut bytes = [0u8; 16];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     bytes_to_hex(&bytes)
 }
 
@@ -267,11 +268,8 @@ fn gzip(bytes: &[u8]) -> Result<Vec<u8>, ScanError> {
 
 fn normalize_base_url(raw: &str) -> Result<String, ScanError> {
     let trimmed = raw.trim().trim_end_matches('/');
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err(ScanError::InvalidUrl(
-            "URL must start with http:// or https://".to_string(),
-        ));
-    }
+    http::check_server_url(trimmed, cfg!(debug_assertions))
+        .map_err(|err| ScanError::InvalidUrl(err.to_string()))?;
     Ok(trimmed.to_string())
 }
 
@@ -305,8 +303,8 @@ pub struct ScanClient {
 impl ScanClient {
     pub fn new(base_url: &str) -> Result<Self, ScanError> {
         let base_url = normalize_base_url(base_url)?;
-        let http = Client::builder()
-            .timeout(REQUEST_TIMEOUT)
+        let http = http::vault_client_builder(&base_url, REQUEST_TIMEOUT)
+            .map_err(|err| ScanError::Transport(err.to_string()))?
             .build()
             .map_err(|err| ScanError::Transport(err.without_url().to_string()))?;
         Ok(Self { base_url, http })
@@ -352,7 +350,7 @@ impl ScanClient {
             );
         }
 
-        let response = self
+        let mut response = self
             .http
             .post(&url)
             .header("Authorization", format!("Bearer {}", token.expose()))
@@ -385,10 +383,9 @@ impl ScanClient {
 
         match status {
             StatusCode::ACCEPTED => {
-                let accepted: ScanUploadAccepted = response.json().map_err(|err| {
-                    let message = err.without_url().to_string();
-                    ScanError::Transport(message)
-                })?;
+                let body = http::read_limited(&mut response, MAX_JSON_BYTES)
+                    .map_err(|err| ScanError::Transport(err.to_string()))?;
+                let accepted: ScanUploadAccepted = serde_json::from_slice(&body)?;
                 if let Some(log) = logger {
                     log.log(
                         LogLevel::Info,
@@ -444,7 +441,7 @@ impl ScanClient {
                 Err(ScanError::RateLimited)
             }
             other => {
-                let text = response.text().unwrap_or_default();
+                // The answer's text is not logged or kept: the status and its reason are enough for the player.
                 if let Some(log) = logger {
                     log.log(
                         LogLevel::Error,
@@ -452,15 +449,12 @@ impl ScanClient {
                         "scan_upload_failed",
                         trace,
                         duration_ms,
-                        json!({
-                            "status": other.as_u16(),
-                            "body": text,
-                        }),
+                        json!({ "status": other.as_u16() }),
                     );
                 }
                 Err(ScanError::Http {
                     status: other.as_u16(),
-                    message: text,
+                    message: other.canonical_reason().unwrap_or("error").to_owned(),
                 })
             }
         }

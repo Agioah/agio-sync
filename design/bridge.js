@@ -7,8 +7,34 @@
   const iso = (seconds) => new Date(seconds * 1000).toISOString();
   const params = new URLSearchParams(location.hash.slice(1).replaceAll("_", "&").replaceAll(".", "="));
   const state = params.get("state") || "ready";
-  const language = params.get("lang") === "en" ? "en" : "es";
+  const language = params.get("lang") || "es";
+  // The languages of the app. The prototype mirrors the list of `i18n::LANGUAGES` in app/src/i18n.rs.
+  const CHOICES = [
+    { code: "es", tag: "es", name: "Español" },
+    { code: "en", tag: "en", name: "English" },
+    { code: "de", tag: "de", name: "Deutsch" },
+    { code: "fr", tag: "fr", name: "Français" },
+    { code: "it", tag: "it", name: "Italiano" },
+    { code: "pt", tag: "pt", name: "Português" },
+    { code: "ru", tag: "ru", name: "Русский" },
+    { code: "ko", tag: "ko", name: "한국어" },
+    { code: "zh-cn", tag: "zh-CN", name: "简体中文" },
+    { code: "zh-tw", tag: "zh-TW", name: "繁體中文" },
+  ];
+  // What the window shows for a stored choice: `auto` is the prototype's own language here.
+  const languageOut = () => {
+    const code = settings.language === "auto" ? language : settings.language;
+    const choice = CHOICES.find((c) => c.code === code) || CHOICES[1];
+    return { setting: settings.language, code: choice.code, tag: choice.tag, choices: CHOICES };
+  };
   const listeners = {};
+  const firstRun = state === "first-run";
+
+  const connectionError = "HTTP transport error: sample";
+  const addonError =
+    "addon_version_mismatch:update_addon:installed=sample:required_format=2:supported_max=1";
+  const syncError =
+    state === "failed" ? connectionError : state === "failed-addon" ? addonError : null;
 
   const settings = {
     version: 1,
@@ -27,13 +53,13 @@
     close_behavior: "minimize_to_tray",
     notify_still_in_tray: true,
     still_in_tray_shown: false,
-    setup_done: state !== "wizard",
+    setup_done: !firstRun,
     notify_new_prices: true,
     notify_sync_problems: true,
     notify_history: true,
     notify_backup: true,
     share_price_updates: true,
-    share_notice_seen: state !== "share",
+    share_notice_seen: true,
   };
 
   const folder = "D:\\Games\\World of Warcraft\\_forever_\\Interface\\AddOns\\Agio";
@@ -82,24 +108,53 @@
   let detected = { ...(detection[state] || detection.ready), ...addon };
 
   const start = now();
-  const guest = state === "guest";
+  const guest = ["guest", "first-run"].includes(state) || (state.startsWith("signin-") && state !== "signin-done");
+  const accountState = {
+    kind: guest ? "guest" : "account",
+    access: guest
+      ? {
+          fetches_limit: 2,
+          fetches_left: 1,
+          last_fetch_at: iso(start - 2 * 3600),
+          next_fetch_at: iso(start + 6 * 3600),
+          period_seconds: 86400,
+        }
+      : {
+          fetches_limit: 2,
+          fetches_left: 1,
+          last_fetch_at: iso(start - 12 * 60),
+          next_fetch_at: iso(start + 18 * 60),
+          period_seconds: 3600,
+        },
+    link_state:
+      state === "signin-waiting"
+        ? "waiting"
+        : state === "signin-expired"
+          ? "expired"
+          : state === "signin-max-devices"
+            ? "max_devices"
+            : state === "signin-offline"
+              ? "offline"
+              : null,
+    link_code: state === "signin-waiting" ? "ABCD-2345" : null,
+  };
+
   const runtime = {
     running: true,
-    interval_minutes: 30,
-    last:
-      state === "wizard"
-        ? null
-        : {
-            at_utc: iso(start - 12 * 60),
-            ok: state !== "failed",
-            synced: 3,
-            not_modified: 5,
-            error: state === "failed" ? "network" : null,
-            ...(state === "blocked" ? { update_required: "0.13.0" } : {}),
-          },
-    next_sync_utc: iso(start + 18 * 60),
-    last_sync_unix: state === "wizard" ? 0 : start - 12 * 60,
-    item_count: state === "wizard" ? 0 : 7279,
+    interval_minutes: guest ? 720 : 30,
+    last: firstRun
+      ? null
+      : {
+          at_utc: iso(start - 12 * 60),
+          ok: syncError === null,
+          synced: 3,
+          not_modified: 5,
+          error: syncError,
+          ...(state === "blocked" ? { update_required: "0.13.0" } : {}),
+        },
+    next_sync_utc: iso(start + (guest ? 6 * 3600 : 18 * 60)),
+    last_sync_unix: firstRun ? 0 : start - 12 * 60,
+    item_count: firstRun ? 0 : 7279,
     update: {
       status:
         state === "update"
@@ -120,12 +175,14 @@
       : null,
   };
 
-  const backups = [0, 1, 2, 4, 5, 7, 9].map((days, index) => ({
+  const backups = [0, 1, 2, 4].map((days, index) => ({
     file: "Agio-sample-" + index + ".lua",
     utc_day: Math.floor(start / 86400) - days,
     created_unix: start - days * 86400 - 3600,
     size: (412 - index * 9) * 1024,
   }));
+
+  let polls = 0;
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const emit = (event, payload) =>
@@ -133,10 +190,11 @@
 
   const commands = {
     load_settings: () => ({ ...settings }),
+    get_language: () => languageOut(),
     save_settings: ({ settings: next }) => {
-      const changed = next.language !== settings.language;
+      const before = languageOut().code;
       Object.assign(settings, next);
-      if (changed) emit("language-changed", settings.language);
+      if (languageOut().code !== before) emit("language-changed", languageOut());
     },
     detect_state: () => ({ ...detected }),
     set_ruleset: ({ ruleset }) => {
@@ -154,27 +212,27 @@
       settings.share_notice_seen = true;
     },
     sync_now: async () => {
-      await wait(1400);
-      const ok = state !== "failed";
+      await wait(900);
+      const ok = syncError === null;
       runtime.last = {
         at_utc: iso(now()),
         ok,
         synced: 3,
         not_modified: 5,
-        error: ok ? null : "network",
+        error: syncError,
       };
       if (ok) {
         runtime.last_sync_unix = now();
         runtime.item_count = 7279;
       }
       runtime.next_sync_utc = iso(now() + 1800);
-      return { ok, error: runtime.last.error, already_running: false };
+      return { ok, error: syncError, already_running: false };
     },
     get_app_info: () => ({ name: "Agio Sync", version: window.AGIO_PREVIEW_VERSION }),
     install_update: async () => {
       runtime.update.installing = true;
       emit("update-changed");
-      await wait(1800);
+      await wait(1200);
       runtime.update.installing = false;
       runtime.update.install_failed = true;
       emit("update-changed");
@@ -187,23 +245,68 @@
       runtime.running = false;
     },
     get_activation_status: () => ({
-      activated: state !== "wizard",
+      activated: !firstRun,
       machine_id: "synthetic",
-      device_id: state === "wizard" ? null : "synthetic",
+      device_id: firstRun ? null : "synthetic",
       guest,
     }),
-    register_guest: () => ({
-      activated: true,
-      machine_id: "synthetic",
-      device_id: "synthetic",
-      guest: true,
-    }),
-    activate_license: () => ({
-      activated: true,
-      machine_id: "synthetic",
-      device_id: "synthetic",
-      guest: false,
-    }),
+    register_guest: () => {
+      accountState.kind = "guest";
+      return {
+        activated: true,
+        machine_id: "synthetic",
+        device_id: "synthetic",
+        guest: true,
+      };
+    },
+    activate_license: () => {
+      accountState.kind = "license";
+      return {
+        activated: true,
+        machine_id: "synthetic",
+        device_id: "synthetic",
+        guest: false,
+      };
+    },
+    get_account_status: () => structuredClone(accountState),
+    // The refusals of a start have their own screens: this PC has a key, the Vault asks to wait a minute, the PC or its
+    // address reached the guest limit, or the Vault refused the PC. The browser does not open in "signin-browser-failed".
+    start_link: () => {
+      polls = 0;
+      const refusals = {
+        "signin-has-key": "has_key",
+        "signin-rate-limited": "rate_limited",
+        "signin-guest-limit": "guest_limit",
+        "signin-refused": "refused",
+      };
+      if (refusals[state]) {
+        return { code: null, expires_in: null, poll_seconds: null, error: refusals[state], browser_opened: false };
+      }
+      return {
+        code: "ABCD-2345",
+        expires_in: 600,
+        poll_seconds: 3,
+        error: null,
+        browser_opened: state !== "signin-browser-failed",
+      };
+    },
+    // Opens the browser again with the code that is waiting, without asking for a new one.
+    reopen_link_browser: () => null,
+    // The third answer says that the browser confirmed, so the whole flow can be walked with sample data.
+    poll_link_status: () => {
+      polls += 1;
+      if (polls < 3) return { state: "pending" };
+      accountState.kind = "account";
+      accountState.link_state = null;
+      runtime.next_sync_utc = iso(now() + 18 * 60);
+      return { state: "linked" };
+    },
+    cancel_link: () => null,
+    unlink_account: () => {
+      accountState.kind = "guest";
+      return null;
+    },
+    open_account_page: () => null,
     get_price_download: () => ({
       range: "30D",
       items: "own",
@@ -241,7 +344,9 @@
     },
   };
   window.AGIO_CHANNEL = "prod";
-  if (state.startsWith("options-")) {
-    window.AGIO_INITIAL_VIEW = { view: "options", tab: state.slice(8) };
+  if (state === "options") {
+    window.AGIO_INITIAL_VIEW = { view: "options" };
+  } else if (["signin-done", "signin-has-key", "signin-rate-limited", "signin-guest-limit", "signin-refused"].includes(state)) {
+    window.AGIO_INITIAL_VIEW = { view: "main", mode: state };
   }
 })();

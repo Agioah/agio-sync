@@ -7,6 +7,6 @@
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-conventional": "21.3.0",
     "lefthook": "2.3.3",
-    "wrangler": "4.172.0"
+    "wrangler": "4.176.1"
   }
 }

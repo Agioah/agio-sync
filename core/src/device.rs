@@ -2,6 +2,7 @@
 //! These routes take no bearer token. The signature is made by the caller (the desktop app holds the key).
 
 use crate::api::{map_http_error, ApiError};
+use crate::http::{self, MAX_JSON_BYTES};
 use crate::logging::TraceContext;
 use reqwest::blocking::Client;
 use reqwest::header::CONTENT_TYPE;
@@ -55,14 +56,11 @@ pub struct DeviceClient {
 
 impl DeviceClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, ApiError> {
-        let http = Client::builder()
-            .timeout(Duration::from_secs(30))
+        let base_url = base_url.into();
+        let http = http::vault_client_builder(&base_url, Duration::from_secs(30))?
             .build()
             .map_err(|err| ApiError::Transport(err.to_string()))?;
-        Ok(Self {
-            http,
-            base_url: base_url.into(),
-        })
+        Ok(Self { http, base_url })
     }
 
     /// `POST /v1/devices`. Idempotent for the same public key.
@@ -77,7 +75,7 @@ impl DeviceClient {
             public_key: public_key_b64,
             label,
         };
-        let response = self
+        let mut response = self
             .http
             .post(&url)
             .header(CONTENT_TYPE, "application/json")
@@ -86,12 +84,11 @@ impl DeviceClient {
             .send()
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
         let status = response.status();
-        let bytes = response
-            .bytes()
-            .map_err(|err| ApiError::Transport(err.to_string()))?;
         if !status.is_success() {
+            let bytes = http::read_error_body(&mut response);
             return Err(map_http_error(status, &bytes));
         }
+        let bytes = http::read_limited(&mut response, MAX_JSON_BYTES)?;
         let parsed = serde_json::from_slice::<RegisterOut>(&bytes)
             .map_err(|err| ApiError::InvalidResponse(err.to_string()))?;
         Ok(Registration {
@@ -114,7 +111,7 @@ impl DeviceClient {
             timestamp,
             signature: signature_b64,
         };
-        let response = self
+        let mut response = self
             .http
             .post(&url)
             .header(CONTENT_TYPE, "application/json")
@@ -123,12 +120,11 @@ impl DeviceClient {
             .send()
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
         let status = response.status();
-        let bytes = response
-            .bytes()
-            .map_err(|err| ApiError::Transport(err.to_string()))?;
         if !status.is_success() {
+            let bytes = http::read_error_body(&mut response);
             return Err(map_http_error(status, &bytes));
         }
+        let bytes = http::read_limited(&mut response, MAX_JSON_BYTES)?;
         serde_json::from_slice::<TokenOut>(&bytes)
             .map_err(|err| ApiError::InvalidResponse(err.to_string()))
     }

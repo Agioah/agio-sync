@@ -305,7 +305,7 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(crate::logging::encode_lower_hex(&hasher.finalize()))
 }
 
 #[cfg(test)]
@@ -327,7 +327,7 @@ mod tests {
     fn sha256_bytes(bytes: &[u8]) -> String {
         let mut h = Sha256::new();
         h.update(bytes);
-        format!("{:x}", h.finalize())
+        crate::logging::encode_lower_hex(&h.finalize())
     }
 
     fn write_manifest(addon_dir: &Path, min: u32, max: u32, files: &[(&str, &str)]) {

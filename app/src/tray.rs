@@ -23,6 +23,7 @@ pub enum TrayStatus {
     Syncing,
     MissingData,
     Offline,
+    AddonOutdated,
     SetupPending,
     Paused,
     UpToDate,
@@ -34,6 +35,7 @@ impl TrayStatus {
             Self::Syncing => "tray.status_syncing",
             Self::MissingData => "tray.status_missing_data",
             Self::Offline => "tray.status_offline",
+            Self::AddonOutdated => "tray.status_addon_outdated",
             Self::SetupPending => "tray.status_setup_pending",
             Self::Paused => "tray.status_paused",
             Self::UpToDate => "tray.status_up_to_date",
@@ -47,18 +49,19 @@ impl TrayStatus {
             Self::Syncing => [30, 136, 229, 255],
             Self::MissingData => [229, 57, 53, 255],
             Self::SetupPending => [242, 184, 75, 255],
-            Self::Offline | Self::Paused => [128, 128, 128, 255],
+            Self::Offline | Self::AddonOutdated | Self::Paused => [128, 128, 128, 255],
         }
     }
 }
 
-/// The status from the facts. Order: syncing, then missing data, then a failed last pass, then paused, then up to
-/// date.
+/// The status from the facts. Order: syncing, then missing data, then a failed last pass (the addon when the addon is
+/// the cause, else offline), then paused, then up to date.
 pub fn decide(
     syncing: bool,
     missing_data: bool,
     setup_pending: bool,
     last_ok: Option<bool>,
+    addon_cause: bool,
     auto_sync: bool,
 ) -> TrayStatus {
     if syncing {
@@ -68,12 +71,33 @@ pub fn decide(
     } else if setup_pending {
         TrayStatus::SetupPending
     } else if last_ok == Some(false) {
-        TrayStatus::Offline
+        if addon_cause {
+            TrayStatus::AddonOutdated
+        } else {
+            TrayStatus::Offline
+        }
     } else if !auto_sync {
         TrayStatus::Paused
     } else {
         TrayStatus::UpToDate
     }
+}
+
+/// The error codes of a failed pass that say the addon is the cause: it is old, mixed or incomplete. The same codes as
+/// the window (`ui/js/main.js`, `isAddonCause`); `update_sync` is the app that is too old for the addon, not the addon.
+const ADDON_CAUSE_PREFIXES: [&str; 3] = [
+    "addon_version_mismatch:update_addon",
+    "addon_version_mismatch:mixed_install",
+    "addon_version_mismatch:invalid_manifest",
+];
+
+/// True when the error of a failed pass says the addon is the cause (see [`ADDON_CAUSE_PREFIXES`]).
+pub fn is_addon_cause(error: Option<&str>) -> bool {
+    error.is_some_and(|error| {
+        ADDON_CAUSE_PREFIXES
+            .iter()
+            .any(|prefix| error.starts_with(prefix))
+    })
 }
 
 /// Paints a filled dot in the bottom-right corner of an RGBA image. Pixels outside the image are left alone; a buffer
@@ -105,26 +129,29 @@ fn status_icon(app: &AppHandle, status: TrayStatus) -> Option<Image<'static>> {
     Some(Image::new_owned(rgba, base.width(), base.height()))
 }
 
-fn gather(app: &AppHandle, settings: &AppSettings) -> (bool, bool, bool, Option<bool>) {
+fn gather(app: &AppHandle, settings: &AppSettings) -> (bool, bool, bool, Option<bool>, bool) {
     let state = app.state::<AppState>();
     let syncing = state.pass_gate.is_running();
-    let (last_ok, setup_pending) = state
+    let (last_ok, setup_pending, addon_cause) = state
         .runtime
         .lock()
         .ok()
         .and_then(|runtime| {
-            runtime
-                .last
-                .as_ref()
-                .map(|report| (Some(report.ok), report.setup_pending.is_some()))
+            runtime.last.as_ref().map(|report| {
+                (
+                    Some(report.ok),
+                    report.setup_pending.is_some(),
+                    !report.ok && is_addon_cause(report.error.as_deref()),
+                )
+            })
         })
-        .unwrap_or((None, false));
+        .unwrap_or((None, false, false));
     let addon = effective_addon_dir(&settings.output_dir);
     let missing = match (addon.as_deref().and_then(forever_dir_of), backups_root(app)) {
         (Some(forever), Ok(root)) => !accounts_with_missing_data(&forever, &root).is_empty(),
         _ => false,
     };
-    (syncing, missing, setup_pending, last_ok)
+    (syncing, missing, setup_pending, last_ok, addon_cause)
 }
 
 /// Redraws the tray: icon, tooltip and menu. Called at start, when a pass starts and ends, and when data changes.
@@ -144,12 +171,19 @@ pub fn refresh(app: &AppHandle) {
             return;
         }
     };
-    let (syncing, missing, setup_pending, last_ok) = gather(app, &settings);
-    let status = decide(syncing, missing, setup_pending, last_ok, settings.auto_sync);
+    let (syncing, missing, setup_pending, last_ok, addon_cause) = gather(app, &settings);
+    let status = decide(
+        syncing,
+        missing,
+        setup_pending,
+        last_ok,
+        addon_cause,
+        settings.auto_sync,
+    );
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let lang = settings.language.clone();
+    let lang = i18n::language_of(app, &settings.language).to_owned();
     let text = i18n::text(&lang, status.text_key());
     let update = update::current_view(app);
     if let Some(icon) = status_icon(app, status) {
@@ -338,10 +372,11 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         );
         AppSettings::default()
     });
-    let text = i18n::text(&settings.language, TrayStatus::UpToDate.text_key());
+    let lang = i18n::language_of(app, &settings.language);
+    let text = i18n::text(lang, TrayStatus::UpToDate.text_key());
     let menu = build_menu(
         app,
-        &settings.language,
+        lang,
         &text,
         settings.auto_sync,
         &update::current_view(app),
@@ -397,31 +432,31 @@ mod tests {
     #[test]
     fn decide_prefers_syncing_then_missing_then_setup_then_offline_then_paused() {
         assert_eq!(
-            decide(true, true, true, Some(false), false),
+            decide(true, true, true, Some(false), false, false),
             TrayStatus::Syncing
         );
         assert_eq!(
-            decide(false, true, true, Some(false), false),
+            decide(false, true, true, Some(false), false, false),
             TrayStatus::MissingData
         );
         assert_eq!(
-            decide(false, false, true, Some(false), false),
+            decide(false, false, true, Some(false), false, false),
             TrayStatus::SetupPending
         );
         assert_eq!(
-            decide(false, false, false, Some(false), true),
+            decide(false, false, false, Some(false), false, true),
             TrayStatus::Offline
         );
         assert_eq!(
-            decide(false, false, false, Some(true), false),
+            decide(false, false, false, Some(true), false, false),
             TrayStatus::Paused
         );
         assert_eq!(
-            decide(false, false, false, None, true),
+            decide(false, false, false, None, false, true),
             TrayStatus::UpToDate
         );
         assert_eq!(
-            decide(false, false, false, Some(true), true),
+            decide(false, false, false, Some(true), false, true),
             TrayStatus::UpToDate
         );
     }
@@ -430,13 +465,50 @@ mod tests {
     fn a_pending_setup_is_not_offline() {
         // The house is not ready yet: that is a state to finish, not a connection problem.
         assert_ne!(
-            decide(false, false, true, Some(true), true),
+            decide(false, false, true, Some(true), false, true),
             TrayStatus::Offline
         );
         assert_eq!(
-            decide(false, false, true, Some(true), true),
+            decide(false, false, true, Some(true), false, true),
             TrayStatus::SetupPending
         );
+    }
+
+    #[test]
+    fn a_failed_pass_caused_by_the_addon_says_the_addon_is_out_of_date() {
+        // The same failure as the window: the addon is old or incomplete, so the tray says so, not "offline".
+        assert_eq!(
+            decide(false, false, false, Some(false), true, true),
+            TrayStatus::AddonOutdated
+        );
+        assert_eq!(
+            decide(false, false, false, Some(false), false, true),
+            TrayStatus::Offline
+        );
+        // A pass that is still running says so first.
+        assert_eq!(
+            decide(true, false, false, Some(false), true, true),
+            TrayStatus::Syncing
+        );
+    }
+
+    #[test]
+    fn only_the_addon_codes_that_are_the_addons_fault_count_as_addon_causes() {
+        assert!(is_addon_cause(Some(
+            "addon_version_mismatch:update_addon:installed=1:required_format=2:supported_max=1"
+        )));
+        assert!(is_addon_cause(Some(
+            "addon_version_mismatch:mixed_install:installed=1:files=2"
+        )));
+        assert!(is_addon_cause(Some(
+            "addon_version_mismatch:invalid_manifest:sample"
+        )));
+        // The app is too old for the addon: that is not the addon's fault.
+        assert!(!is_addon_cause(Some(
+            "addon_version_mismatch:update_sync:installed=1:sync_format=2:supported_min=3"
+        )));
+        assert!(!is_addon_cause(Some("HTTP transport error: sample")));
+        assert!(!is_addon_cause(None));
     }
 
     #[test]
@@ -461,17 +533,25 @@ mod tests {
     }
 
     #[test]
-    fn every_status_has_a_text_in_both_languages() {
+    fn every_status_has_a_text_in_every_language() {
         for status in [
             TrayStatus::Syncing,
             TrayStatus::MissingData,
             TrayStatus::Offline,
+            TrayStatus::AddonOutdated,
             TrayStatus::SetupPending,
             TrayStatus::Paused,
             TrayStatus::UpToDate,
         ] {
-            assert_ne!(i18n::text("es", status.text_key()), status.text_key());
-            assert_ne!(i18n::text("en", status.text_key()), status.text_key());
+            for lang in i18n::LANGUAGES {
+                assert_ne!(
+                    i18n::text(lang.code, status.text_key()),
+                    status.text_key(),
+                    "{} missing {}",
+                    lang.code,
+                    status.text_key()
+                );
+            }
         }
     }
 }
