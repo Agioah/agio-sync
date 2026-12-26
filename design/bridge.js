@@ -92,7 +92,6 @@
   const guest = ["guest", "first-run"].includes(state) || (state.startsWith("signin-") && state !== "signin-done");
   const accountState = {
     kind: guest ? "guest" : "account",
-    provider: guest ? null : "discord",
     access: guest
       ? {
           fetches_limit: 2,
@@ -165,7 +164,6 @@
   }));
 
   let polls = 0;
-  let linking = null;
 
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const emit = (event, payload) =>
@@ -251,26 +249,34 @@
       };
     },
     get_account_status: () => structuredClone(accountState),
-    // The two refusals of a start have their own screens: this PC has a key, or the Vault asks to wait a minute.
-    start_link: ({ provider }) => {
+    // The refusals of a start have their own screens: this PC has a key, the Vault asks to wait a minute, the PC or its
+    // address reached the guest limit, or the Vault refused the PC. The browser does not open in "signin-browser-failed".
+    start_link: () => {
       polls = 0;
-      linking = provider;
-      if (state === "signin-has-key" || state === "signin-rate-limited") {
-        return { code: null, expires_in: null, poll_seconds: null, error: state === "signin-has-key" ? "has_key" : "rate_limited" };
+      const refusals = {
+        "signin-has-key": "has_key",
+        "signin-rate-limited": "rate_limited",
+        "signin-guest-limit": "guest_limit",
+        "signin-refused": "refused",
+      };
+      if (refusals[state]) {
+        return { code: null, expires_in: null, poll_seconds: null, error: refusals[state], browser_opened: false };
       }
       return {
         code: "ABCD-2345",
         expires_in: 600,
         poll_seconds: 3,
         error: null,
+        browser_opened: state !== "signin-browser-failed",
       };
     },
+    // Opens the browser again with the code that is waiting, without asking for a new one.
+    reopen_link_browser: () => null,
     // The third answer says that the browser confirmed, so the whole flow can be walked with sample data.
     poll_link_status: () => {
       polls += 1;
       if (polls < 3) return { state: "pending" };
       accountState.kind = "account";
-      accountState.provider = linking;
       accountState.link_state = null;
       runtime.next_sync_utc = iso(now() + 18 * 60);
       return { state: "linked" };
@@ -278,7 +284,6 @@
     cancel_link: () => null,
     unlink_account: () => {
       accountState.kind = "guest";
-      accountState.provider = null;
       return null;
     },
     open_account_page: () => null,
@@ -321,7 +326,7 @@
   window.AGIO_CHANNEL = "prod";
   if (state === "options") {
     window.AGIO_INITIAL_VIEW = { view: "options" };
-  } else if (["signin-choose", "signin-done", "signin-has-key", "signin-rate-limited"].includes(state)) {
+  } else if (["signin-done", "signin-has-key", "signin-rate-limited", "signin-guest-limit", "signin-refused"].includes(state)) {
     window.AGIO_INITIAL_VIEW = { view: "main", mode: state };
   }
 })();

@@ -294,3 +294,37 @@ fn a_token_the_vault_does_not_know_is_unauthorized() {
         "{err:?}"
     );
 }
+
+#[test]
+fn a_new_install_registers_as_a_guest_and_the_link_start_uses_the_token_it_got() {
+    let (base, rx) = spawn_stub(vec![
+        Canned {
+            status: 200,
+            body: r#"{"token":"agd.registered-token","device_id":"dev-1","license_id":"lic-1","access":{"plan":"free","kind":"guest","fetches_limit":2,"fetches_left":2}}"#,
+        },
+        Canned {
+            status: 200,
+            body: r#"{"code":"ABCD-2345","url":"https://example.test/account?link=ABCD-2345","expires_in":600,"poll_seconds":3}"#,
+        },
+    ]);
+    let bridge = agio_sync_core::bridge::BridgeClient::new(base.clone()).expect("client");
+    let registered = bridge
+        .register_guest_traced("machine-1", Some("agio-sync"), None, &trace())
+        .expect("registers");
+    assert_eq!(registered.token, "agd.registered-token");
+    let secret = SecretToken::new(registered.token.clone()).expect("token");
+    let start = LinkClient::new(base, secret)
+        .expect("client")
+        .start(&trace())
+        .expect("starts");
+    assert_eq!(start.code, "ABCD-2345");
+
+    let register_seen = rx.recv().expect("registration captured");
+    assert_eq!(register_seen.request_line, "POST /v1/register HTTP/1.1");
+    let start_seen = rx.recv().expect("start captured");
+    assert_eq!(start_seen.request_line, "POST /v1/link/start HTTP/1.1");
+    assert_eq!(
+        start_seen.header("authorization"),
+        Some("Bearer agd.registered-token")
+    );
+}

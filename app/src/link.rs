@@ -3,7 +3,7 @@
 //! expires, or the player cancels. That thread asks at the interval the Vault gives, with one request at a time, and it
 //! keeps going while the window is hidden. The window only reads the state; it never asks the Vault itself.
 
-use crate::{activation, background, endpoint, guest, AppState};
+use crate::{activation, background, endpoint, guest, update, AppState};
 use agio_sync_core::api::ApiError;
 use agio_sync_core::bridge::GuestAccess;
 use agio_sync_core::config::SecretToken;
@@ -11,7 +11,7 @@ use agio_sync_core::link::{LinkClient, LinkState as VaultLinkState, UnlinkOutcom
 use agio_sync_core::logging::{Logger, TraceContext};
 use serde::Serialize;
 use serde_json::json;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -23,8 +23,6 @@ const ACCOUNT_PATH: &str = "/account";
 const SLEEP_STEP: Duration = Duration::from_millis(250);
 /// Failed polls in a row that end the sign in as offline. One failed answer is retried at the next interval.
 const MAX_POLL_FAILURES: u32 = 3;
-/// The providers the window offers. The Vault does not take one: the account page asks for it.
-const PROVIDERS: [&str; 2] = ["discord", "google"];
 /// The longest code the app accepts from the Vault; the real codes are nine characters.
 const MAX_CODE_LENGTH: usize = 32;
 /// The event the main window listens to: this PC's link changed on the Vault's answer, so the window reads it again.
@@ -54,18 +52,16 @@ pub enum Phase {
 pub struct LinkMemory {
     phase: Phase,
     code: Option<String>,
-    provider: Option<String>,
     deadline: Option<Instant>,
     generation: u64,
 }
 
 impl LinkMemory {
     /// Starts waiting for `code`. Returns the generation of the new poll thread.
-    pub fn begin(&mut self, code: String, provider: String, deadline: Instant) -> u64 {
+    pub fn begin(&mut self, code: String, deadline: Instant) -> u64 {
         self.generation += 1;
         self.phase = Phase::Waiting;
         self.code = Some(code);
-        self.provider = Some(provider);
         self.deadline = Some(deadline);
         self.generation
     }
@@ -109,6 +105,17 @@ impl LinkMemory {
 pub struct LinkShared {
     memory: Mutex<LinkMemory>,
     poll_gate: Mutex<()>,
+    /// Held for the whole of a start, so a second click while one runs is refused instead of starting a second code.
+    start_gate: Mutex<()>,
+}
+
+/// The start gate, or `None` when another start holds it. A poisoned gate is taken again: it guards no data.
+fn take_start_gate(gate: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
+    match gate.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// Runs `f` on the sign in memory. The lock is held only for `f`: the Vault is never asked while it is held.
@@ -169,14 +176,52 @@ fn link_state_name(phase: Phase) -> Option<&'static str> {
     }
 }
 
-/// Opens `url` in the default browser, the way the app opens its folders: Explorer, with the address as one argument.
-/// No shell runs, and the address is never logged.
+/// Opens `url` in the default browser. Only an https address is opened, and the shell picks the browser the player
+/// set in Windows. The address is never logged.
 fn open_in_browser(url: &str) -> Result<(), String> {
-    std::process::Command::new("explorer.exe")
-        .arg(url)
-        .spawn()
-        .map(|_| ())
-        .map_err(|err| err.to_string())
+    if !url.starts_with("https://") {
+        return Err("only an https address is opened".to_owned());
+    }
+    shell_open(url)
+}
+
+/// `ShellExecuteW` with the verb `open`: the default browser gets the address as its only argument. No window owner, no
+/// parameters and no working folder are passed, and no folder window opens.
+#[cfg(windows)]
+fn shell_open(url: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let verb = wide("open");
+    let file = wide(url);
+    // SAFETY: both strings are NUL-terminated UTF-16 buffers that live for the call. The other pointers are null, which
+    // the function accepts: no owner window, no parameters, no working folder.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // A value above 32 means the shell started the action; anything else is an error code.
+    let code = result as usize;
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(format!("the shell did not open the address (code {code})"))
+    }
+}
+
+#[cfg(windows)]
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(not(windows))]
+fn shell_open(_url: &str) -> Result<(), String> {
+    Err("opening the browser is only supported on Windows".to_owned())
 }
 
 /// The client for this PC's token, or the reason there is none. The token never reaches the log.
@@ -201,7 +246,10 @@ pub struct StartOut {
     pub code: Option<String>,
     pub expires_in: Option<u64>,
     pub poll_seconds: Option<u64>,
+    /// A refusal the window shows with a screen of its own (see `start_refusal` and `registration_refusal`).
     pub error: Option<&'static str>,
+    /// Whether the default browser opened with the code. When it did not, the window offers to open it again.
+    pub browser_opened: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -223,7 +271,6 @@ pub struct AccessOut {
 pub struct AccountStatusOut {
     /// `account`, `guest` or `license`.
     pub kind: &'static str,
-    pub provider: Option<String>,
     pub access: Option<AccessOut>,
     pub link_state: Option<&'static str>,
     pub link_code: Option<String>,
@@ -243,16 +290,18 @@ fn access_out(state: &guest::GuestState) -> AccessOut {
     }
 }
 
-/// Starts a sign in: asks the Vault for a code, opens the account page with it, and starts the poll thread.
+/// Starts a sign in: registers this PC as a guest when it has no token yet, asks the Vault for a code, opens the
+/// account page with it, and starts the poll thread. Only one start runs at a time; a start while another runs is
+/// refused with `busy`, so a double click makes one link.
 #[tauri::command]
-pub async fn start_link(app: AppHandle, provider: String) -> Result<StartOut, String> {
-    tauri::async_runtime::spawn_blocking(move || start_blocking(&app, &provider))
+pub async fn start_link(app: AppHandle) -> Result<StartOut, String> {
+    tauri::async_runtime::spawn_blocking(move || start_blocking(&app))
         .await
         .map_err(|err| err.to_string())?
 }
 
-/// The refusals of `start_link` the window shows with a screen of their own: the account has its two PCs, this PC
-/// already has a key, or the Vault asks it to wait a minute. `None` for any other failure.
+/// The refusals of the Vault's start that the window shows with a screen of their own: the account has its two PCs,
+/// this PC already has a key, or the Vault asks it to wait a minute. `None` for any other failure.
 fn start_refusal(err: &ApiError) -> Option<&'static str> {
     match err.error_code()? {
         "max_devices_reached" => Some("max_devices_reached"),
@@ -262,12 +311,51 @@ fn start_refusal(err: &ApiError) -> Option<&'static str> {
     }
 }
 
-fn start_blocking(app: &AppHandle, provider: &str) -> Result<StartOut, String> {
+/// The refusals of this PC's registration that the window shows with a screen of their own: the guest limit of the PC
+/// or of its address, a build the Vault no longer accepts, a rate limit, and any other refusal of the Vault (for example a
+/// banned device). A registration that fails for any other reason is an offline sign in.
+fn registration_refusal(err: &ApiError) -> Option<&'static str> {
+    match err {
+        ApiError::GuestLimit { .. } => Some("guest_limit"),
+        ApiError::UpdateRequired { .. } => Some("update_required"),
+        ApiError::HttpStatus { status: 429, .. } => Some("rate_limited"),
+        ApiError::HttpStatus { status, .. } if (400..500).contains(status) => Some("refused"),
+        _ => None,
+    }
+}
+
+fn start_blocking(app: &AppHandle) -> Result<StartOut, String> {
     let logger = logger_of(app);
     let trace = TraceContext::new();
-    if !PROVIDERS.contains(&provider) {
-        logger.warn("link", "link_provider_unknown", &trace, 0, json!({}));
-        return Err("unknown provider".to_owned());
+    let state = app.state::<AppState>();
+    let Some(_start) = take_start_gate(&state.link.start_gate) else {
+        logger.info(
+            "link",
+            "link_start_ignored",
+            &trace,
+            0,
+            json!({ "reason": "busy" }),
+        );
+        return Err("busy".to_owned());
+    };
+    let started = Instant::now();
+    logger.info("link", "link_start_requested", &trace, 0, json!({}));
+    // A PC with no token registers as a guest first: the same registration as the sync pass, under the same gate, so
+    // the two never register twice. A key device keeps its token, and the Vault answers the start for it.
+    match activation::ensure_guest_token(app, &logger) {
+        Ok(access) => {
+            if let Some(access) = access {
+                background::set_guest(app, guest::state_from_access(Some(&access)));
+            }
+        }
+        Err(err) => {
+            return match registration_refusal(&err) {
+                Some(refusal) => Ok(registration_refused(
+                    app, &logger, &trace, started, refusal, &err,
+                )),
+                None => start_failed(app, &logger, &trace, started, &err),
+            };
+        }
     }
     let client = match client_for(app, &logger, &trace) {
         Ok(client) => client,
@@ -283,14 +371,6 @@ fn start_blocking(app: &AppHandle, provider: &str) -> Result<StartOut, String> {
             return Err(err);
         }
     };
-    let started = Instant::now();
-    logger.info(
-        "link",
-        "link_start_requested",
-        &trace,
-        0,
-        json!({ "provider": provider }),
-    );
     match client.start(&trace.child_span()) {
         Ok(start) => {
             let duration_ms = elapsed_ms(started);
@@ -308,7 +388,7 @@ fn start_blocking(app: &AppHandle, provider: &str) -> Result<StartOut, String> {
             let poll = Duration::from_secs(start.poll_seconds.max(1));
             let deadline = Instant::now() + Duration::from_secs(start.expires_in);
             let code = start.code.clone();
-            let generation = with_memory(app, |m| m.begin(code, provider.to_owned(), deadline));
+            let generation = with_memory(app, |m| m.begin(code, deadline));
             logger.info(
                 "link",
                 "link_started",
@@ -316,16 +396,20 @@ fn start_blocking(app: &AppHandle, provider: &str) -> Result<StartOut, String> {
                 duration_ms,
                 json!({ "expires_in": start.expires_in, "poll_seconds": start.poll_seconds }),
             );
-            if let Err(err) = open_in_browser(&account_url(Some(&start.code))) {
-                // The window still shows the code, and "Open the browser again" asks for a new one.
-                logger.error(
-                    "link",
-                    "link_browser_failed",
-                    &trace,
-                    0,
-                    json!({ "error": err }),
-                );
-            }
+            let browser_opened = match open_in_browser(&account_url(Some(&start.code))) {
+                Ok(()) => true,
+                Err(err) => {
+                    // The window still shows the code, and offers to open the browser again without a new one.
+                    logger.error(
+                        "link",
+                        "link_browser_failed",
+                        &trace,
+                        0,
+                        json!({ "error": err }),
+                    );
+                    false
+                }
+            };
             spawn_poll(
                 app.clone(),
                 client,
@@ -339,6 +423,7 @@ fn start_blocking(app: &AppHandle, provider: &str) -> Result<StartOut, String> {
                 expires_in: Some(start.expires_in),
                 poll_seconds: Some(start.poll_seconds),
                 error: None,
+                browser_opened,
             })
         }
         Err(err) => match start_refusal(&err) {
@@ -348,24 +433,65 @@ fn start_blocking(app: &AppHandle, provider: &str) -> Result<StartOut, String> {
                 } else {
                     Phase::Idle
                 };
-                with_memory(app, |m| m.end_with(phase));
-                logger.warn(
-                    "link",
-                    "link_refused",
-                    &trace,
-                    elapsed_ms(started),
-                    json!({ "reason": refusal, "status": err.status_code(), "code": err.error_code() }),
-                );
-                Ok(StartOut {
-                    code: None,
-                    expires_in: None,
-                    poll_seconds: None,
-                    error: Some(refusal),
-                })
+                Ok(refuse_start(
+                    app, &logger, &trace, started, refusal, phase, &err,
+                ))
             }
             None => start_failed(app, &logger, &trace, started, &err),
         },
     }
+}
+
+/// A start the Vault or the registration refused: the sign in ends in `phase`, the refusal is logged, and the window
+/// shows its screen. The start is not an error of the command.
+fn refuse_start(
+    app: &AppHandle,
+    logger: &Logger,
+    trace: &TraceContext,
+    started: Instant,
+    refusal: &'static str,
+    phase: Phase,
+    err: &ApiError,
+) -> StartOut {
+    with_memory(app, |m| m.end_with(phase));
+    logger.warn(
+        "link",
+        "link_refused",
+        trace,
+        elapsed_ms(started),
+        json!({ "reason": refusal, "status": err.status_code(), "code": err.error_code() }),
+    );
+    StartOut {
+        code: None,
+        expires_in: None,
+        poll_seconds: None,
+        error: Some(refusal),
+        browser_opened: false,
+    }
+}
+
+/// A refused registration. A guest limit keeps the limits the Vault named, and an old build is sent to its update
+/// (the window then shows the update screen).
+fn registration_refused(
+    app: &AppHandle,
+    logger: &Logger,
+    trace: &TraceContext,
+    started: Instant,
+    refusal: &'static str,
+    err: &ApiError,
+) -> StartOut {
+    match err {
+        ApiError::GuestLimit { .. } => {
+            let previous = background::guest_state(app);
+            let state = guest::state_after_limit(chrono::Utc::now(), err, previous.as_ref());
+            background::set_guest(app, state);
+        }
+        ApiError::UpdateRequired { latest_version } => {
+            update::on_update_required(app, latest_version)
+        }
+        _ => {}
+    }
+    refuse_start(app, logger, trace, started, refusal, Phase::Idle, err)
 }
 
 /// A start that failed for a reason the window shows as offline: the sign in ends and the error goes to the caller.
@@ -586,20 +712,48 @@ pub fn cancel_link(app: AppHandle) -> Result<(), String> {
 /// The licence of this PC and the sign in, for the window. Its fetch limits come from the last answer of the Vault.
 #[tauri::command]
 pub fn get_account_status(app: AppHandle) -> Result<AccountStatusOut, String> {
-    let (phase, code, provider) = with_memory(&app, |m| {
-        (
-            m.effective(Instant::now()),
-            m.code.clone(),
-            m.provider.clone(),
-        )
-    });
+    let (phase, code) = with_memory(&app, |m| (m.effective(Instant::now()), m.code.clone()));
     Ok(AccountStatusOut {
         kind: activation::access_kind(&app),
-        provider,
         access: background::guest_state(&app).as_ref().map(access_out),
         link_state: link_state_name(phase),
         link_code: if phase == Phase::Waiting { code } else { None },
     })
+}
+
+/// Opens the browser again with the code that is waiting, when the first opening failed. No new code is asked for.
+#[tauri::command]
+pub fn reopen_link_browser(app: AppHandle) -> Result<(), String> {
+    let code = with_memory(&app, |m| match m.effective(Instant::now()) {
+        Phase::Waiting => m.code.clone(),
+        _ => None,
+    });
+    let Some(code) = code else {
+        return Err("no code is waiting".to_owned());
+    };
+    let logger = logger_of(&app);
+    match open_in_browser(&account_url(Some(&code))) {
+        Ok(()) => {
+            logger.info(
+                "link",
+                "link_browser_reopened",
+                &TraceContext::new(),
+                0,
+                json!({}),
+            );
+            Ok(())
+        }
+        Err(err) => {
+            logger.error(
+                "link",
+                "link_browser_failed",
+                &TraceContext::new(),
+                0,
+                json!({ "error": err, "reason": "reopen" }),
+            );
+            Err(err)
+        }
+    }
 }
 
 /// Signs out: the Vault moves this PC back to a guest licence, and the window returns to the visitor state.
@@ -710,17 +864,9 @@ mod tests {
     #[test]
     fn a_new_code_gets_a_new_generation_and_the_old_one_stops() {
         let mut memory = LinkMemory::default();
-        let first = memory.begin(
-            "AAAA-1111".to_owned(),
-            "discord".to_owned(),
-            deadline_in(600),
-        );
+        let first = memory.begin("AAAA-1111".to_owned(), deadline_in(600));
         assert!(memory.is_current(first));
-        let second = memory.begin(
-            "BBBB-2222".to_owned(),
-            "google".to_owned(),
-            deadline_in(600),
-        );
+        let second = memory.begin("BBBB-2222".to_owned(), deadline_in(600));
         assert!(!memory.is_current(first), "the old poll must stop");
         assert!(memory.is_current(second));
         assert!(
@@ -734,11 +880,7 @@ mod tests {
     #[test]
     fn cancel_ends_the_wait_and_a_late_answer_is_dropped() {
         let mut memory = LinkMemory::default();
-        let generation = memory.begin(
-            "AAAA-1111".to_owned(),
-            "discord".to_owned(),
-            deadline_in(600),
-        );
+        let generation = memory.begin("AAAA-1111".to_owned(), deadline_in(600));
         memory.end_with(Phase::Idle);
         assert!(!memory.is_current(generation));
         assert!(!memory.finish(generation, Phase::Linked));
@@ -749,7 +891,7 @@ mod tests {
     fn a_code_past_its_deadline_reads_as_expired_before_the_thread_says_so() {
         let mut memory = LinkMemory::default();
         let past = Instant::now();
-        let generation = memory.begin("AAAA-1111".to_owned(), "discord".to_owned(), past);
+        let generation = memory.begin("AAAA-1111".to_owned(), past);
         assert_eq!(
             memory.effective(Instant::now() + Duration::from_secs(1)),
             Phase::Expired
@@ -761,11 +903,7 @@ mod tests {
     #[test]
     fn a_waiting_code_is_not_expired_before_its_deadline() {
         let mut memory = LinkMemory::default();
-        memory.begin(
-            "AAAA-1111".to_owned(),
-            "discord".to_owned(),
-            deadline_in(600),
-        );
+        memory.begin("AAAA-1111".to_owned(), deadline_in(600));
         assert_eq!(memory.effective(Instant::now()), Phase::Waiting);
     }
 
@@ -790,6 +928,55 @@ mod tests {
         );
         assert_eq!(start_refusal(&refused("something_else", 500)), None);
         assert_eq!(start_refusal(&ApiError::Transport("down".to_owned())), None);
+    }
+
+    #[test]
+    fn a_registration_refusal_has_its_own_screen_and_a_failure_to_reach_is_offline() {
+        let guest_limit = ApiError::GuestLimit {
+            code: "guest_ip_limit_reached".to_owned(),
+            next_fetch_at: None,
+            retry_after_secs: None,
+        };
+        assert_eq!(registration_refusal(&guest_limit), Some("guest_limit"));
+        assert_eq!(
+            registration_refusal(&ApiError::UpdateRequired {
+                latest_version: "1.0.0".to_owned()
+            }),
+            Some("update_required")
+        );
+        assert_eq!(
+            registration_refusal(&refused("rate_limited", 429)),
+            Some("rate_limited")
+        );
+        assert_eq!(
+            registration_refusal(&refused("banned", 403)),
+            Some("refused")
+        );
+        assert_eq!(
+            registration_refusal(&ApiError::Transport("down".to_owned())),
+            None
+        );
+        assert_eq!(registration_refusal(&refused("boom", 500)), None);
+    }
+
+    #[test]
+    fn a_second_start_while_one_runs_is_refused_so_a_double_click_makes_one_link() {
+        let gate = Mutex::new(());
+        let first = take_start_gate(&gate);
+        assert!(first.is_some());
+        assert!(
+            take_start_gate(&gate).is_none(),
+            "a second start must not run"
+        );
+        drop(first);
+        assert!(take_start_gate(&gate).is_some());
+    }
+
+    #[test]
+    fn only_an_https_address_is_ever_opened() {
+        assert!(open_in_browser("http://agioah.com/account").is_err());
+        assert!(open_in_browser("file:///C:/Windows/System32").is_err());
+        assert!(open_in_browser("javascript:alert(1)").is_err());
     }
 
     #[test]

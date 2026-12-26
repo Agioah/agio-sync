@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
@@ -659,6 +660,25 @@ fn guest_may_register_again(device_stored: bool, stored_guest: bool) -> bool {
     !device_stored || stored_guest
 }
 
+/// Serialises every guest registration of the app: the sync pass and the sign in both register through
+/// `ensure_guest_token`, so a PC that starts both at once registers once and keeps the token it got.
+static REGISTRATION: Mutex<()> = Mutex::new(());
+
+/// Runs `register` only when `holds_token` says the PC has no token yet, with `gate` held for both. Returns `Ok(None)`
+/// when a token was already there, and `Ok(Some(_))` with the result of `register` otherwise. Every caller that needs a
+/// token goes through here, so two of them cannot both register.
+pub fn register_once<T>(
+    gate: &Mutex<()>,
+    holds_token: impl FnOnce() -> bool,
+    register: impl FnOnce() -> Result<T, ApiError>,
+) -> Result<Option<T>, ApiError> {
+    let _guard = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    if holds_token() {
+        return Ok(None);
+    }
+    register().map(Some)
+}
+
 /// Registers this PC as a guest when it holds no token, so the app works with no activation key. A PC that already
 /// holds a token keeps it and returns `Ok(None)`. Returns the access block of a new guest registration. A refused
 /// registration is the `ApiError` of the Vault; a local failure is `ApiError::Local`, and the log holds the detail.
@@ -666,9 +686,16 @@ pub fn ensure_guest_token(
     app: &AppHandle,
     logger: &Logger,
 ) -> Result<Option<GuestAccess>, ApiError> {
-    if load_token(app).is_some() {
-        return Ok(None);
-    }
+    register_once(
+        &REGISTRATION,
+        || load_token(app).is_some(),
+        || register_new_guest(app, logger),
+    )
+    .map(Option::flatten)
+}
+
+/// The registration itself, with the gate already held by `ensure_guest_token`.
+fn register_new_guest(app: &AppHandle, logger: &Logger) -> Result<Option<GuestAccess>, ApiError> {
     let trace = TraceContext::new();
     // A stored device whose token cannot be read (logged by `load_token`) is only registered again when it is a guest:
     // the Vault recovers a guest device by its machine id. A key device keeps its token, so nothing is registered.
@@ -966,6 +993,61 @@ mod tests {
             "the token is never logged"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_registrations_register_once_and_every_caller_keeps_the_token() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        let gate = Arc::new(Mutex::new(()));
+        let has_token = Arc::new(AtomicBool::new(false));
+        let registrations = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let (gate, has_token, registrations) =
+                    (gate.clone(), has_token.clone(), registrations.clone());
+                std::thread::spawn(move || {
+                    register_once(
+                        &gate,
+                        || has_token.load(Ordering::SeqCst),
+                        || {
+                            registrations.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(Duration::from_millis(30));
+                            has_token.store(true, Ordering::SeqCst);
+                            Ok::<_, ApiError>("token")
+                        },
+                    )
+                })
+            })
+            .collect();
+        let outcomes: Vec<_> = handles
+            .into_iter()
+            .map(|h| h.join().expect("the thread finishes"))
+            .collect();
+        assert_eq!(
+            registrations.load(Ordering::SeqCst),
+            1,
+            "one registration for all callers"
+        );
+        assert_eq!(
+            outcomes.iter().filter(|o| matches!(o, Ok(Some(_)))).count(),
+            1
+        );
+        assert_eq!(outcomes.iter().filter(|o| matches!(o, Ok(None))).count(), 5);
+    }
+
+    #[test]
+    fn a_refused_registration_leaves_no_token_and_the_next_caller_registers() {
+        let gate = Mutex::new(());
+        let refused = register_once(
+            &gate,
+            || false,
+            || Err::<&str, _>(ApiError::Transport("down".to_owned())),
+        );
+        assert!(refused.is_err());
+        let next = register_once(&gate, || false, || Ok::<_, ApiError>("token"));
+        assert_eq!(next.expect("registers"), Some("token"));
     }
 
     #[test]

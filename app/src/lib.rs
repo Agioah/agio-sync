@@ -373,7 +373,8 @@ pub fn run() {
             link::cancel_link,
             link::get_account_status,
             link::unlink_account,
-            link::open_account_page
+            link::open_account_page,
+            link::reopen_link_browser
         ])
         .build(tauri::generate_context!())
         .expect("error while building Agio Sync desktop application")

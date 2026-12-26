@@ -33,7 +33,7 @@ const BRIDGE = `
   };
   const commands = {
     load_settings: () => ({ ...settings }),
-    start_link: ({ provider }) => ({ code: "ABCD-2345" }),
+    start_link: () => ({ code: "ABCD-2345" }),
     report_ui_error: ({ context }) => null,
   };
   window.__TAURI__ = {};
@@ -41,7 +41,7 @@ const BRIDGE = `
 `;
 
 test("reads every invoke call with its line", () => {
-  const source = 'const a = 1;\nawait invoke("sync_now");\nawait invoke(\n  "start_link", { provider });\n';
+  const source = 'const a = 1;\nawait invoke("sync_now");\nawait invoke(\n  "start_link");\n';
   assert.deepEqual(invokedCommands(source), [
     { name: "sync_now", line: 2 },
     { name: "start_link", line: 3 },

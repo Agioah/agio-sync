@@ -14,9 +14,10 @@
   let account = null;
   let missingAccounts = [];
   let chosenRuleset = "normal";
-  let uiMode = "auto"; // "auto" | "signin-choose" | "signin-waiting" | "signin-done" | "signin-expired" | "signin-max-devices" | "signin-has-key" | "signin-rate-limited" | "signin-offline"
+  let uiMode = "auto"; // "auto" | "signin-waiting" | "signin-done" | "signin-expired" | "signin-max-devices" | "signin-has-key" | "signin-rate-limited" | "signin-guest-limit" | "signin-refused" | "signin-offline"
   let linkCode = "";
-  let linkProvider = null;
+  let linkStarting = false; // a sign in is asking for its code: the sign-in buttons show busy and ignore a second press
+  let browserOpened = true; // false when the browser did not open with the code: the waiting screen offers to open it again
   let linkEndsAt = 0; // ms; 0 when the time left is not known
   let countdownTimer = null;
   let pollTimer = null;
@@ -49,7 +50,7 @@
   }
 
   function hideAllPanels() {
-    for (const id of ["update-strip", "panel-ready", "panel-first-run", "panel-signin-choose", "panel-signin-waiting", "panel-signin-done", "panel-problem"]) {
+    for (const id of ["update-strip", "panel-ready", "panel-first-run", "panel-signin-waiting", "panel-signin-done", "panel-problem"]) {
       $(id).classList.add("hidden");
     }
     showMessage($("main-message"), "");
@@ -130,11 +131,9 @@
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "link";
-    btn.textContent = t("main.sign_in");
-    btn.addEventListener("click", () => {
-      uiMode = "signin-choose";
-      render();
-    });
+    btn.textContent = linkStarting ? t("signin.starting") : t("main.sign_in");
+    btn.disabled = linkStarting;
+    btn.addEventListener("click", startLink);
     line.replaceChildren(text, sep, btn);
   }
 
@@ -163,14 +162,11 @@
     hideAllPanels();
     updatePill();
 
-    if (uiMode === "signin-choose") {
-      $("panel-signin-choose").classList.remove("hidden");
-      return;
-    }
     if (uiMode === "signin-waiting") {
       renderCode();
       renderTimeLeft();
       $("panel-signin-waiting").classList.remove("hidden");
+      $("btn-signin-reopen").classList.toggle("hidden", browserOpened);
       return;
     }
     if (uiMode === "signin-done") {
@@ -183,10 +179,7 @@
         title: t("signin.expired_title"),
         body: t("signin.expired_body"),
         primaryText: t("signin.retry"),
-        onPrimary: () => {
-          uiMode = "signin-choose";
-          render();
-        },
+        onPrimary: startLink,
         secondaryText: t("signin.cancel"),
         onSecondary: () => {
           uiMode = "auto";
@@ -231,12 +224,23 @@
         title: t("signin.rate_limited_title"),
         body: t("signin.rate_limited_body"),
         primaryText: t("signin.retry"),
-        onPrimary: () => {
-          uiMode = "signin-choose";
-          render();
-        },
+        onPrimary: startLink,
         secondaryText: t("signin.cancel"),
         onSecondary: () => {
+          uiMode = "auto";
+          render();
+        },
+      });
+      return;
+    }
+    if (uiMode === "signin-guest-limit" || uiMode === "signin-refused") {
+      const limited = uiMode === "signin-guest-limit";
+      showProblem({
+        icon: limited ? "clock" : "devices",
+        title: t(limited ? "signin.guest_limit_title" : "signin.refused_title"),
+        body: t(limited ? "signin.guest_limit_body" : "signin.refused_body"),
+        primaryText: t("titlebar.back"),
+        onPrimary: () => {
           uiMode = "auto";
           render();
         },
@@ -249,10 +253,7 @@
         title: t("signin.offline_title"),
         body: t("signin.offline_body"),
         primaryText: t("signin.retry"),
-        onPrimary: () => {
-          uiMode = "signin-choose";
-          render();
-        },
+        onPrimary: startLink,
         secondaryText: t("signin.cancel"),
         onSecondary: () => {
           uiMode = "auto";
@@ -264,6 +265,9 @@
 
     if (settings && !settings.setup_done) {
       $("panel-first-run").classList.remove("hidden");
+      const signIn = $("btn-fr-signin");
+      signIn.disabled = linkStarting;
+      signIn.textContent = linkStarting ? t("signin.starting") : t("signin.button");
       const sw = $("sw-fr-share");
       const on = !!settings.share_price_updates;
       sw.classList.toggle("on", on);
@@ -428,36 +432,33 @@
     linkEndsAt = 0;
   }
 
-  async function startLink(provider) {
+  // The window's refusals of a start, each with its own screen. `update_required` is answered by the update screen.
+  const REFUSAL_MODES = {
+    max_devices_reached: "signin-max-devices",
+    has_key: "signin-has-key",
+    rate_limited: "signin-rate-limited",
+    guest_limit: "signin-guest-limit",
+    refused: "signin-refused",
+  };
+
+  // Every sign-in button starts here: the PC registers as a guest when it has no token, asks for a code and waits for
+  // it. A second press while one is starting does nothing.
+  async function startLink() {
+    if (linkStarting) return;
+    linkStarting = true;
     stopPolling();
-    linkProvider = provider;
+    render();
     try {
-      const res = await invoke("start_link", { provider });
-      if (res && res.error === "max_devices_reached") {
-        uiMode = "signin-max-devices";
-        render();
-        return;
-      }
-      if (res && res.error === "has_key") {
-        uiMode = "signin-has-key";
-        render();
-        return;
-      }
-      if (res && res.error === "rate_limited") {
-        uiMode = "signin-rate-limited";
-        render();
-        return;
-      }
-      if (res && res.error === "offline") {
-        uiMode = "signin-offline";
-        render();
+      const res = await invoke("start_link");
+      if (res.error) {
+        uiMode = res.error === "update_required" ? "auto" : REFUSAL_MODES[res.error] || "signin-offline";
         return;
       }
       linkCode = res.code;
+      browserOpened = res.browser_opened !== false;
       uiMode = "signin-waiting";
       linkEndsAt = res.expires_in ? Date.now() + res.expires_in * 1000 : 0;
       countdownTimer = setInterval(renderTimeLeft, 1000);
-      render();
       pollTimer = setInterval(async () => {
         try {
           const status = await invoke("poll_link_status");
@@ -493,9 +494,13 @@
         }
       }, (res.poll_seconds || 3) * 1000);
     } catch (err) {
+      if (err === "busy") return;
       reportError("start_link", err);
       uiMode = "signin-offline";
+    } finally {
+      linkStarting = false;
       render();
+      if (uiMode === "auto") await refresh();
     }
   }
 
@@ -513,8 +518,7 @@
   function bindEvents() {
     $("btn-sync").addEventListener("click", handleSyncNow);
     $("btn-update-install").addEventListener("click", handleInstallUpdate);
-    $("btn-fr-discord").addEventListener("click", () => startLink("discord"));
-    $("btn-fr-google").addEventListener("click", () => startLink("google"));
+    $("btn-fr-signin").addEventListener("click", startLink);
     $("btn-fr-guest").addEventListener("click", async () => {
       try {
         await invoke("register_guest");
@@ -530,19 +534,15 @@
       await invoke("set_price_sharing", { enabled: next }).catch((err) => reportError("set_price_sharing", err));
       render();
     });
-    $("btn-signin-discord").addEventListener("click", () => startLink("discord"));
-    $("btn-signin-google").addEventListener("click", () => startLink("google"));
-    $("btn-signin-cancel-choose").addEventListener("click", () => {
-      uiMode = "auto";
-      render();
-    });
     $("btn-signin-cancel-wait").addEventListener("click", cancelLink);
-    // Asks for a new code: the browser opens again with it, and the old one stops counting here.
-    $("btn-signin-reopen").addEventListener("click", () => {
-      if (linkProvider) startLink(linkProvider);
-      else {
-        uiMode = "signin-choose";
+    // The browser did not open with the code: it opens again with the same code, and no new code is asked for.
+    $("btn-signin-reopen").addEventListener("click", async () => {
+      try {
+        await invoke("reopen_link_browser");
+        browserOpened = true;
         render();
+      } catch (err) {
+        reportError("reopen_link_browser", err);
       }
     });
     $("btn-signin-done").addEventListener("click", () => {
@@ -588,8 +588,7 @@
   window.AgioMain = {
     openSignIn: () => {
       showView("main");
-      uiMode = "signin-choose";
-      render();
+      startLink();
     },
     refresh,
   };

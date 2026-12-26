@@ -22,20 +22,28 @@ The Worker and Agio Vault are a separate, private project.
 - **Optional key.** The Options > General card takes an activation key. Activating a key moves the PC to that licence: the
   new token replaces the guest token, and the guest device stays unused in its own licence. The owner generates the
   keys.
-- **Account link (sign in).** The window's sign-in links this PC to a player's account on the website, which has the
-  Discord and Google sign-in; the app never sees a password. The flow, with the device's token as the bearer on every route
-  (the api spec, Device link):
+- **Account link (sign in).** The window's sign-in links this PC to a player's account on the website, which asks for the
+  Discord or Google sign-in; the app never sees a password and names no provider (the Vault's status carries none). The
+  app has no sign-in choice screen: every sign-in button starts the same flow. The flow, with the device's token as the
+  bearer on every route (the api spec, Device link):
+  0. A PC with no token registers first as a guest (`ensure_guest_token`). The registration runs under the same gate as
+     the sync pass, so the two never register twice and neither loses the token. A key device is never replaced.
   1. `POST /v1/link/start` answers a code, `expires_in` and `poll_seconds`. The app opens the account page
      in the default browser with the code (`<account page>?link=<code>`, built from one constant origin; the address the
-     Vault names is not used). The window shows the code and the time left.
+     Vault names is not used). The browser opens through the shell (`ShellExecuteW`, verb `open`, https only), so Windows
+     picks the default browser and no folder window opens. If it does not open, the waiting screen offers to open it
+     again with the same code (`reopen_link_browser`), without asking for a new one. The window shows the code, the time
+     left and one line on the account. Only one start runs at a time: a second press while one is starting does nothing.
   2. The app polls `GET /v1/link/status` every `poll_seconds`, on its own thread: one request at a time, also while the
      window is hidden. The window reads the state with `poll_link_status` and never asks the Vault itself. The poll stops at
      the code's expiry, when the player cancels, when a new code starts, or when the state is no longer `pending`.
   3. `linked`: `activation.json` gets `account: true`, the window shows the account, and the fetch limits come from the
      Vault's `access` block (2 fetches in any rolling hour, the account window). `expired` and `offline` (three failed polls
-     in a row, or the start failed) are the window's problem screens. A refused start with `max_devices_reached` shows the
-     "manage my PCs" screen; `has_key` (this PC already has a key) and `rate_limited` (wait a minute) have their own short
-     screens. A status of `max_devices_reached` ends the sign in the same way. A state the app does not know is treated as
+     in a row, or the start failed) are the window's problem screens. A refused start or registration has its own screen:
+     `max_devices_reached` (the "manage my PCs" screen), `has_key` (this PC already has a key), `rate_limited` (wait a
+     minute), `guest_limit` (the guest limit of the PC or of its address: the app waits), `update_required` (the update
+     screen) and `refused` (any other refusal of the Vault, for example a banned device). A failure to reach the Vault is
+     `offline`. A status of `max_devices_reached` ends the sign in the same way. A state the app does not know is treated as
      `pending` and logged.
   4. `POST /v1/link/unlink` moves the PC back to a guest licence: the flag is cleared and the window returns to the visitor
      state. The guest state of the last answer is dropped until the next pass reads the Vault again. A PC the Vault no
