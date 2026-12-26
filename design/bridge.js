@@ -7,7 +7,26 @@
   const iso = (seconds) => new Date(seconds * 1000).toISOString();
   const params = new URLSearchParams(location.hash.slice(1).replaceAll("_", "&").replaceAll(".", "="));
   const state = params.get("state") || "ready";
-  const language = params.get("lang") === "en" ? "en" : "es";
+  const language = params.get("lang") || "es";
+  // The languages of the app. The prototype mirrors the list of `i18n::LANGUAGES` in app/src/i18n.rs.
+  const CHOICES = [
+    { code: "es", tag: "es", name: "Español" },
+    { code: "en", tag: "en", name: "English" },
+    { code: "de", tag: "de", name: "Deutsch" },
+    { code: "fr", tag: "fr", name: "Français" },
+    { code: "it", tag: "it", name: "Italiano" },
+    { code: "pt", tag: "pt", name: "Português" },
+    { code: "ru", tag: "ru", name: "Русский" },
+    { code: "ko", tag: "ko", name: "한국어" },
+    { code: "zh-cn", tag: "zh-CN", name: "简体中文" },
+    { code: "zh-tw", tag: "zh-TW", name: "繁體中文" },
+  ];
+  // What the window shows for a stored choice: `auto` is the prototype's own language here.
+  const languageOut = () => {
+    const code = settings.language === "auto" ? language : settings.language;
+    const choice = CHOICES.find((c) => c.code === code) || CHOICES[1];
+    return { setting: settings.language, code: choice.code, tag: choice.tag, choices: CHOICES };
+  };
   const listeners = {};
   const firstRun = state === "first-run";
 
@@ -171,10 +190,11 @@
 
   const commands = {
     load_settings: () => ({ ...settings }),
+    get_language: () => languageOut(),
     save_settings: ({ settings: next }) => {
-      const changed = next.language !== settings.language;
+      const before = languageOut().code;
       Object.assign(settings, next);
-      if (changed) emit("language-changed", settings.language);
+      if (languageOut().code !== before) emit("language-changed", languageOut());
     },
     detect_state: () => ({ ...detected }),
     set_ruleset: ({ ruleset }) => {

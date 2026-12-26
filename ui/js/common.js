@@ -5,10 +5,12 @@
 
   const tauri = window.__TAURI__;
   const invoke = tauri.core.invoke;
-  const DEFAULT_LANGUAGE = "es";
-  const SUPPORTED = ["es", "en"];
+  // The language every missing text, and every locale file that cannot be loaded, falls back to. The languages the app
+  // ships are listed once, in Rust (`i18n::LANGUAGES`): the window gets the one it shows from `get_language`.
+  const FALLBACK_LANGUAGE = "en";
 
-  let language = DEFAULT_LANGUAGE;
+  let language = FALLBACK_LANGUAGE;
+  let tag = FALLBACK_LANGUAGE;
   let strings = {};
   let fallback = {};
 
@@ -23,7 +25,17 @@
     return response.json();
   }
 
-  /** Looks up a key in the active language, then Spanish, then shows the key itself so a gap is visible. */
+  /** Loads a locale file. One that cannot be loaded is logged, and English is read in its place. */
+  async function loadLocaleOrFallback(code) {
+    try {
+      return await loadLocale(code);
+    } catch (err) {
+      reportError("locale_load", err);
+      return loadLocale(FALLBACK_LANGUAGE);
+    }
+  }
+
+  /** Looks up a key in the active language, then English, then shows the key itself so a gap is visible. */
   function t(key, vars) {
     let text = strings[key] ?? fallback[key] ?? key;
     if (vars) {
@@ -52,15 +64,16 @@
     });
   }
 
-  /** Sets the page language: loads the locale, marks <html lang>, and fills the static texts. */
-  async function setLanguage(code) {
-    language = SUPPORTED.includes(code) ? code : DEFAULT_LANGUAGE;
-    strings = await loadLocale(language);
+  /** Sets the page language from Rust: its code (the locale file) and its BCP 47 tag (`<html lang>` and the formatters). */
+  async function setLanguage(code, languageTag) {
+    language = code || FALLBACK_LANGUAGE;
+    tag = languageTag || language;
+    strings = await loadLocaleOrFallback(language);
     fallback =
-      language === DEFAULT_LANGUAGE
+      language === FALLBACK_LANGUAGE
         ? strings
-        : await loadLocale(DEFAULT_LANGUAGE);
-    document.documentElement.lang = language;
+        : await loadLocaleOrFallback(FALLBACK_LANGUAGE);
+    document.documentElement.lang = tag;
     applyTranslations();
   }
 
@@ -169,10 +182,7 @@
   /** Relative time for a Unix time in seconds, in the page language (for example "12 minutes ago"). */
   function relativeTime(unixSeconds) {
     const diff = unixSeconds - Date.now() / 1000;
-    const formatter = new Intl.RelativeTimeFormat(
-      language === "en" ? "en" : "es",
-      { numeric: "auto" },
-    );
+    const formatter = new Intl.RelativeTimeFormat(tag, { numeric: "auto" });
     const abs = Math.abs(diff);
     if (abs < 60) return formatter.format(Math.round(diff), "second");
     if (abs < 3600) return formatter.format(Math.round(diff / 60), "minute");
@@ -182,13 +192,10 @@
 
   /** Date and time for a Unix time in seconds, in the page language. */
   function formatDateTime(unixSeconds) {
-    return new Date(unixSeconds * 1000).toLocaleString(
-      language === "en" ? "en-GB" : "es-ES",
-      {
-        dateStyle: "medium",
-        timeStyle: "short",
-      },
-    );
+    return new Date(unixSeconds * 1000).toLocaleString(tag, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
   }
 
   /** Wires the title bar buttons of the window: the gear opens Options, the back arrow leaves it. */

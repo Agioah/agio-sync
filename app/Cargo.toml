@@ -1,6 +1,6 @@
 [package]
 name = "agio-sync"
-version = "0.12.11"
+version = "0.13.0"
 edition = "2021"
 description = "Agio Sync: desktop app that keeps the Agio addon prices up to date from Agio Vault"
 

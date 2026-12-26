@@ -333,6 +333,23 @@ The Worker refuses data to outdated prod apps after a grace period (the Worker's
   manual install of the current installer.
 - **Logs.** `update_required` is logged at `info` with `app_version`, `latest_version` and `app_channel`. No token is logged.
 
+## Languages
+
+- **Single list.** The app ships ten languages from `app/src/i18n.rs` (`LANGUAGES`): `es`, `en`, `de`, `fr`, `it`, `pt`,
+  `ru`, `ko`, `zh-cn` and `zh-tw`. The window (`ui/js/common.js`, `options.js`, `main.js`), the tray (`tray.rs`),
+  notifications (`notify.rs`) and restore results read the same `ui/locales/<code>.json` files. The window receives the
+  active code, BCP 47 tag and choice list from `get_language`.
+- **Automatic default.** A first run (no settings file) stores `language: "auto"`, which resolves from the Windows
+  display language (`GetUserDefaultUILanguage`): Taiwan, Hong Kong, Macao and neutral Hant (`0x7C04`) map to `zh-tw`;
+  other Chinese maps to `zh-cn`; any Portuguese maps to `pt`; any unsupported language maps to `en`. An existing saved
+  choice (including `es` or `en`) is kept.
+- **Fallback and logging.** An unknown stored code or a locale file that fails to parse falls back to English (`en`) and
+  logs an error (`language_unknown` or `locale_invalid`).
+- **Options and live updates.** Options offers a native `<select>` with Automatic first, then each language by its own
+  name. Saving a change emits `language-changed` and refreshes the tray immediately; notifications read the active
+  language when shown. Dates and relative times use `Intl.RelativeTimeFormat` and `toLocaleString` with `<html lang>`.
+  System font fallbacks cover `zh-CN`, `zh-TW` and `ko` (`word-break: keep-all`).
+
 ## App icon
 
 - The app, the installer and the tray icon use the Agio "A" alone (no coin, no text). The source is the Agio minimap logo

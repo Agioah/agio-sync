@@ -98,7 +98,8 @@ pub fn show(app: &AppHandle, settings: &AppSettings, kind: Kind) -> bool {
         );
         return false;
     }
-    let body = crate::i18n::text(&settings.language, kind.text_key());
+    let lang = crate::i18n::language_of(app, &settings.language);
+    let body = crate::i18n::text(lang, kind.text_key());
     match notifier
         .builder()
         .title(crate::product_name(app))

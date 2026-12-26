@@ -169,9 +169,12 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String
             serde_json::json!({ "error": err }),
         );
     }
+    // The language shown is what changes, not the stored choice: `auto` and the Windows language are the same screen.
     let language_changed = previous
         .as_ref()
-        .map(|p| p.language != settings.language)
+        .map(|p| {
+            i18n::language_of(&app, &p.language) != i18n::language_of(&app, &settings.language)
+        })
         .unwrap_or(false);
     let autostart_changed = previous
         .as_ref()
@@ -184,7 +187,7 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String
     history_pass::start_watching(&app);
     if language_changed {
         // Every open window, the tray menu and the next toasts switch language at once.
-        if let Err(err) = app.emit("language-changed", settings.language.clone()) {
+        if let Err(err) = app.emit("language-changed", language_out(&app)) {
             app.state::<AppState>().logger.warn(
                 "app",
                 "language_event_not_sent",
@@ -730,7 +733,7 @@ fn restore_now(app: &AppHandle, account_id: &str, file: &str) -> RestoreResultDt
             );
         }
     };
-    let lang = settings.language.clone();
+    let lang = i18n::language_of(app, &settings.language).to_owned();
     let outcome = (|| -> Result<bool, RestoreError> {
         let forever = addon
             .dir
@@ -857,9 +860,39 @@ fn file_path_to_path(file_path: FilePath) -> Result<PathBuf, String> {
 
 /// The UI language from the settings, or the default when the settings cannot be read (logged by the caller).
 fn commands_language(app: &AppHandle) -> String {
-    read_settings(app)
+    let setting = read_settings(app)
         .map(|settings| settings.language)
-        .unwrap_or_else(|_| i18n::DEFAULT_LANGUAGE.to_owned())
+        .unwrap_or_else(|_| i18n::DEFAULT_LANGUAGE.to_owned());
+    i18n::language_of(app, &setting).to_owned()
+}
+
+/// The language the windows show now, the choice the player made, the tag of the language, and the ten languages of the
+/// options list (the automatic entry is the window's own).
+#[derive(Debug, Clone, Serialize)]
+pub struct LanguageOut {
+    pub setting: String,
+    pub code: &'static str,
+    pub tag: &'static str,
+    pub choices: Vec<i18n::Language>,
+}
+
+pub fn language_out(app: &AppHandle) -> LanguageOut {
+    let setting = read_settings(app)
+        .map(|settings| settings.language)
+        .unwrap_or_else(|_| i18n::DEFAULT_LANGUAGE.to_owned());
+    let code = i18n::language_of(app, &setting);
+    LanguageOut {
+        setting,
+        code,
+        tag: i18n::language(code).map_or(i18n::FALLBACK_TAG, |lang| lang.tag),
+        choices: i18n::LANGUAGES.to_vec(),
+    }
+}
+
+/// The language the window reads at its start, and the list of the options.
+#[tauri::command]
+pub fn get_language(app: AppHandle) -> LanguageOut {
+    language_out(&app)
 }
 
 #[cfg(test)]

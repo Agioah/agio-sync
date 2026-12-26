@@ -132,5 +132,7 @@
   "tray.status_up_to_date": "Al día",
   "tray.sync_now": "Sincronizar ahora",
   "update.available": "Nueva versión de Agio Sync disponible ({version}).",
-  "wizard.guest_limit": "Sin clave puedes actualizar los precios unas pocas veces al día."
+  "wizard.guest_limit": "Sin clave puedes actualizar los precios unas pocas veces al día.",
+  "options.language": "Idioma",
+  "options.language_auto": "Automático (idioma de Windows)"
 }

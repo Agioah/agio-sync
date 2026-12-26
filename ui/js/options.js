@@ -236,12 +236,24 @@
       }
     });
 
-    $("btn-opt-lang").addEventListener("click", async () => {
-      const next = settings.language === "en" ? "es" : "en";
-      await save({ language: next });
-      await setLanguage(next);
+    // The choice is saved at once; the window, the tray and the next notifications switch with it.
+    $("sel-opt-lang").addEventListener("change", async (event) => {
+      await save({ language: event.target.value });
+      const lang = await invoke("get_language");
+      await setLanguage(lang.code, lang.tag);
       renderAll();
     });
+  }
+
+  // The language list: the automatic entry first (its label follows the window's language), then each language by its
+  // own name. A native select: the keyboard and the screen reader work, and the dark colour scheme reaches the list.
+  function renderLanguage(lang) {
+    const select = $("sel-opt-lang");
+    const auto = new Option(t("options.language_auto"), "auto");
+    auto.setAttribute("data-i18n", "options.language_auto");
+    select.replaceChildren(auto, ...lang.choices.map((choice) => new Option(choice.name, choice.code)));
+    const hasSetting = Array.from(select.options).some((opt) => opt.value === lang.setting);
+    select.value = hasSetting ? lang.setting : lang.code;
   }
 
   let bound = false;
@@ -251,16 +263,18 @@
       bound = true;
     }
     showMessage($("opt-message"), "");
-    const [s, d, a, info] = await Promise.all([
+    const [s, d, a, info, lang] = await Promise.all([
       invoke("load_settings"),
       invoke("detect_state"),
       invoke("get_account_status"),
       invoke("get_app_info"),
+      invoke("get_language"),
     ]);
     settings = s;
     detected = d;
     account = a;
     $("app-version").textContent = `v${info.version}`;
+    renderLanguage(lang);
     renderAll();
   }
 

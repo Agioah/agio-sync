@@ -30,7 +30,7 @@
           <option value="540x640">540 × 640</option>
         </select>
       </label>
-      <label><span id="label-lang"></span><select id="lang"><option value="es">Español</option><option value="en">English</option></select></label>
+      <label><span id="label-lang"></span><select id="lang"><option value="es">Español</option><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="pt">Português</option><option value="ru">Русский</option><option value="ko">한국어</option><option value="zh-cn">简体中文</option><option value="zh-tw">繁體中文</option></select></label>
     </header>
     <main id="stage"></main>
     <script src="version.js"></script>
@@ -97,9 +97,11 @@
         const $ = (id) => document.getElementById(id);
         const wanted = location.hash.slice(1);
         const fill = () => {
-          const text = TEXT[$("lang").value];
+          // The prototype's own labels are Spanish and English; the other languages show the English labels here. The
+          // window itself is in the language of the selector.
+          const text = { ...TEXT.en, ...(TEXT[$("lang").value] || {}) };
           const state = $("state").value || (text.states[wanted] ? wanted : "ready");
-          document.documentElement.lang = $("lang").value;
+          document.documentElement.lang = { "zh-cn": "zh-CN", "zh-tw": "zh-TW" }[$("lang").value] || $("lang").value;
           $("note").textContent = text.note;
           for (const key of ["state", "size", "lang"]) $("label-" + key).textContent = text[key];
           $("state").replaceChildren(...Object.entries(text.states).map(([value, label]) => new Option(label, value)));

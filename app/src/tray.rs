@@ -183,7 +183,7 @@ pub fn refresh(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let lang = settings.language.clone();
+    let lang = i18n::language_of(app, &settings.language).to_owned();
     let text = i18n::text(&lang, status.text_key());
     let update = update::current_view(app);
     if let Some(icon) = status_icon(app, status) {
@@ -372,10 +372,11 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         );
         AppSettings::default()
     });
-    let text = i18n::text(&settings.language, TrayStatus::UpToDate.text_key());
+    let lang = i18n::language_of(app, &settings.language);
+    let text = i18n::text(lang, TrayStatus::UpToDate.text_key());
     let menu = build_menu(
         app,
-        &settings.language,
+        lang,
         &text,
         settings.auto_sync,
         &update::current_view(app),
@@ -532,7 +533,7 @@ mod tests {
     }
 
     #[test]
-    fn every_status_has_a_text_in_both_languages() {
+    fn every_status_has_a_text_in_every_language() {
         for status in [
             TrayStatus::Syncing,
             TrayStatus::MissingData,
@@ -542,8 +543,15 @@ mod tests {
             TrayStatus::Paused,
             TrayStatus::UpToDate,
         ] {
-            assert_ne!(i18n::text("es", status.text_key()), status.text_key());
-            assert_ne!(i18n::text("en", status.text_key()), status.text_key());
+            for lang in i18n::LANGUAGES {
+                assert_ne!(
+                    i18n::text(lang.code, status.text_key()),
+                    status.text_key(),
+                    "{} missing {}",
+                    lang.code,
+                    status.text_key()
+                );
+            }
         }
     }
 }

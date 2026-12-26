@@ -135,7 +135,19 @@ fn announce_already_open(app: &AppHandle, autostart: bool) {
         return;
     }
     let language = match commands::read_settings(app) {
-        Ok(settings) => settings.language,
+        Ok(settings) => match i18n::resolve(&settings.language, i18n::windows_language()) {
+            Some(code) => code.to_owned(),
+            None => {
+                logger.error(
+                    "i18n",
+                    "language_unknown",
+                    &trace,
+                    0,
+                    serde_json::json!({ "setting": settings.language, "fallback": i18n::FALLBACK }),
+                );
+                i18n::FALLBACK.to_owned()
+            }
+        },
         Err(err) => {
             logger.warn(
                 "app",
@@ -365,6 +377,7 @@ pub fn run() {
             commands::pick_addon_folder,
             commands::wow_running,
             commands::report_ui_error,
+            commands::get_language,
             activation::get_activation_status,
             activation::activate_license,
             activation::register_guest,

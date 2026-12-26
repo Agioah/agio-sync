@@ -564,8 +564,8 @@
     });
     bindEvents();
 
-    const loaded = await invoke("load_settings");
-    await setLanguage(loaded.language || "es");
+    const lang = await invoke("get_language");
+    await setLanguage(lang.code, lang.tag);
     await refresh();
 
     if (window.AGIO_INITIAL_VIEW && window.AGIO_INITIAL_VIEW.view === "options") {
@@ -577,7 +577,7 @@
     }
 
     listen("language-changed", async ({ payload }) => {
-      await setLanguage(payload);
+      await setLanguage(payload.code, payload.tag);
       render();
     });
     listen("update-changed", () => refresh());
