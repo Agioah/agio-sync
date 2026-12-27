@@ -43,3 +43,10 @@ test("required update screen takes priority over the first-run welcome screen", 
   const firstRunIdx = main.indexOf("if (settings && !settings.setup_done)");
   assert.ok(requiredIdx !== -1 && firstRunIdx !== -1 && requiredIdx < firstRunIdx);
 });
+
+test("opening Options never resizes or fullscreens the window", () => {
+  const main = read("ui/js/main.js");
+  const win = read("app/src/main_window.rs");
+  assert.doesNotMatch(main, /setFullscreen/);
+  assert.match(win, /\.resizable\(false\)/);
+});
