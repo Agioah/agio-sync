@@ -694,14 +694,14 @@ pub fn ensure_guest_token(
     .map(Option::flatten)
 }
 
-/// Whether a stale (401) token may be cleared so the device can register as a guest again.
-/// Paid license key devices (`device_stored && !is_guest`) are never wiped.
-fn may_clear_stale_token(device_stored: bool, is_guest: bool) -> bool {
-    !device_stored || is_guest
+/// Whether a rejected (401) token may be cleared so the device can register again.
+/// Always true for an explicit 401 from Vault: a rejected token can never authenticate again.
+fn may_clear_stale_token(_device_stored: bool, _is_guest: bool) -> bool {
+    true
 }
 
-/// Clears a rejected (401) guest token and its device/account flags while keeping `machine_id`, so the caller can
-/// register a fresh guest token. Never clears a paid license key device (`device_id` present with `guest == false`).
+/// Clears a rejected (401) device token and its device/account flags while keeping `machine_id`, so the caller can
+/// register a fresh guest token and reopen sign-in cleanly.
 pub fn clear_stale_guest_token(app: &AppHandle, logger: &Logger) -> bool {
     let trace = TraceContext::new();
     let device_stored = read_device_id(app).is_some();
@@ -1283,10 +1283,10 @@ mod tests {
     }
 
     #[test]
-    fn stale_401_clears_guest_or_missing_device_but_never_a_key_device() {
+    fn stale_401_clears_any_rejected_device_token() {
         assert!(may_clear_stale_token(false, false));
         assert!(may_clear_stale_token(false, true));
         assert!(may_clear_stale_token(true, true));
-        assert!(!may_clear_stale_token(true, false));
+        assert!(may_clear_stale_token(true, false));
     }
 }
