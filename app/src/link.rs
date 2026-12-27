@@ -234,9 +234,10 @@ fn client_for(
         logger.warn("link", "link_without_token", trace, 0, json!({}));
         "this PC has no token".to_owned()
     })?;
+    let machine_id = activation::load_or_create_machine_id(app)?;
     let base = endpoint::server_url().map_err(|err| err.to_string())?;
     let secret = SecretToken::new(token).map_err(|err| err.to_string())?;
-    LinkClient::new(base, secret).map_err(|err| err.to_string())
+    LinkClient::new(base, secret, machine_id).map_err(|err| err.to_string())
 }
 
 /// The answer of `start_link`. `error` is set when the Vault refused the link for a reason the window shows; a refusal

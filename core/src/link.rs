@@ -1,9 +1,10 @@
 //! Device link routes of the Agio Vault API: a PC asks for a link code, the browser confirms it with the same code, and
 //! the PC follows the state until the link is confirmed, the code expires, or the player cancels. Every route takes the
-//! device's bearer token. The client sends no state of its own: the Vault decides, and the caller polls.
+//! device's bearer token and machine id (`X-Machine-Id`). The client sends no state of its own: the Vault decides, and
+//! the caller polls.
 
 use crate::api::{map_http_error, ApiError};
-use crate::bridge::GuestAccess;
+use crate::bridge::{GuestAccess, MACHINE_ID_HEADER};
 use crate::config::SecretToken;
 use crate::http::{self, MAX_JSON_BYTES};
 use crate::logging::TraceContext;
@@ -68,11 +69,21 @@ pub struct LinkClient {
     http: Client,
     base_url: String,
     token: SecretToken,
+    machine_id: String,
 }
 
 impl LinkClient {
-    pub fn new(base_url: impl Into<String>, token: SecretToken) -> Result<Self, ApiError> {
+    pub fn new(
+        base_url: impl Into<String>,
+        token: SecretToken,
+        machine_id: impl Into<String>,
+    ) -> Result<Self, ApiError> {
         let base_url = base_url.into();
+        let machine_id = machine_id.into();
+        let machine_id = machine_id.trim();
+        if machine_id.is_empty() {
+            return Err(ApiError::Local("machine_id is empty".to_owned()));
+        }
         let http = http::vault_client_builder(&base_url, Duration::from_secs(30))?
             .build()
             .map_err(|err| ApiError::Transport(err.to_string()))?;
@@ -80,6 +91,7 @@ impl LinkClient {
             http,
             base_url,
             token,
+            machine_id: machine_id.to_owned(),
         })
     }
 
@@ -131,6 +143,7 @@ impl LinkClient {
             .http
             .request(method, &url)
             .header(AUTHORIZATION, format!("Bearer {}", self.token.expose()))
+            .header(MACHINE_ID_HEADER, &self.machine_id)
             .header(TRACEPARENT_HEADER, trace.traceparent())
             .send()
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
