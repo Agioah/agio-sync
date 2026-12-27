@@ -563,21 +563,12 @@
     });
   }
 
-  function setFullscreen(enabled) {
-    window.__TAURI__.window
-      .getCurrentWindow()
-      .setFullscreen(enabled)
-      .catch((err) => reportError("set_fullscreen", err));
-  }
-
   function openOptions({ animate = true } = {}) {
-    setFullscreen(true);
     showView("options", { animate });
     if (window.AgioOptions) return window.AgioOptions.open();
   }
 
   async function closeOptions() {
-    setFullscreen(false);
     showView("main");
     await refresh();
   }
@@ -617,7 +608,6 @@
 
   window.AgioMain = {
     openSignIn: () => {
-      setFullscreen(false);
       showView("main");
       startLink();
     },
