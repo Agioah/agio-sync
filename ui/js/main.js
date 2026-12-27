@@ -313,10 +313,15 @@
         showRuleset: true,
         onPrimary: async () => {
           try {
-            await invoke("set_ruleset", { ruleset: chosenRuleset });
+            await invoke("set_ruleset", {
+              region: detected.region,
+              characterKey: detected.character_key,
+              ruleset: chosenRuleset,
+            });
             await refresh();
           } catch (err) {
             reportError("set_ruleset", err);
+            showMessage($("main-message"), String(err), "error");
           }
         },
       });
@@ -394,12 +399,18 @@
 
   async function handlePickFolder() {
     try {
-      const res = await invoke("pick_addon_folder");
-      if (res && res.status === "chosen") {
+      const res = await invoke("pick_addon_folder", {
+        title: t("problem.choose_folder"),
+      });
+      if (res && res.status === "chosen" && res.path) {
+        const next = { ...settings, output_dir: res.path };
+        await invoke("save_settings", { settings: next });
+        settings = next;
         await refresh();
       }
     } catch (err) {
       reportError("pick_addon_folder", err);
+      showMessage($("main-message"), String(err), "error");
     }
   }
 
@@ -413,7 +424,7 @@
       const list = await invoke("list_backups");
       const first = list && list[0] && list[0].entries && list[0].entries[0];
       if (!first) return;
-      await invoke("restore_backup", { account_id: list[0].account_id, file: first.file });
+      await invoke("restore_backup", { accountId: list[0].account_id, file: first.file });
       await refresh();
     } catch (err) {
       reportError("restore_backup", err);
@@ -551,16 +562,34 @@
     });
   }
 
+  function setFullscreen(enabled) {
+    window.__TAURI__.window
+      .getCurrentWindow()
+      .setFullscreen(enabled)
+      .catch((err) => reportError("set_fullscreen", err));
+  }
+
+  function openOptions({ animate = true } = {}) {
+    setFullscreen(true);
+    showView("options", { animate });
+    if (window.AgioOptions) return window.AgioOptions.open();
+  }
+
+  async function closeOptions() {
+    setFullscreen(false);
+    showView("main");
+    await refresh();
+  }
+
   async function start() {
     bindTitlebar({
-      onOptions: () => {
-        showView("options");
-        if (window.AgioOptions) window.AgioOptions.open();
-      },
-      onBack: async () => {
-        showView("main");
-        await refresh();
-      },
+      onOptions: () => openOptions(),
+      onBack: () => closeOptions(),
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && document.body.dataset.view === "options") {
+        closeOptions();
+      }
     });
     bindEvents();
 
@@ -569,13 +598,13 @@
     await refresh();
 
     if (window.AGIO_INITIAL_VIEW && window.AGIO_INITIAL_VIEW.view === "options") {
-      showView("options", { animate: false });
-      if (window.AgioOptions) await window.AgioOptions.open();
+      await openOptions({ animate: false });
     } else if (window.AGIO_INITIAL_VIEW && window.AGIO_INITIAL_VIEW.mode) {
       uiMode = window.AGIO_INITIAL_VIEW.mode;
       render();
     }
 
+    listen("options-open", () => openOptions());
     listen("language-changed", async ({ payload }) => {
       await setLanguage(payload.code, payload.tag);
       render();
@@ -587,6 +616,7 @@
 
   window.AgioMain = {
     openSignIn: () => {
+      setFullscreen(false);
       showView("main");
       startLink();
     },

@@ -55,6 +55,15 @@ fn present(app: &AppHandle, view: View) {
         let _ = window.show();
         let _ = window.set_focus();
         if let View::Options(tab) = &view {
+            if let Err(err) = window.set_fullscreen(true) {
+                logger.warn(
+                    "app",
+                    "options_fullscreen_failed",
+                    &TraceContext::new(),
+                    0,
+                    serde_json::json!({ "error": err.to_string() }),
+                );
+            }
             let tab = tab_from(tab.as_deref());
             let _ = window.emit(OPTIONS_EVENT, serde_json::json!({ "tab": tab }));
             logger.info(
@@ -120,10 +129,10 @@ fn build(app: &AppHandle, view: &View) -> tauri::Result<WebviewWindow> {
     let mut builder = WebviewWindowBuilder::new(app, MAIN_LABEL, WebviewUrl::default())
         .title(crate::product_name(app))
         .min_inner_size(MIN_SIZE.0, MIN_SIZE.1)
-        .max_inner_size(MAX_SIZE.0, MAX_SIZE.1)
         .resizable(true)
         .maximizable(false)
         .decorations(false)
+        .fullscreen(matches!(view, View::Options(_)))
         .initialization_script(format!(
             "window.AGIO_INITIAL_VIEW = {initial}; window.AGIO_CHANNEL = {};",
             serde_json::json!(crate::channel::CHANNEL)
@@ -158,7 +167,7 @@ fn build(app: &AppHandle, view: &View) -> tauri::Result<WebviewWindow> {
 
 /// Remembers the size and position of the main window. Minimized windows are not remembered.
 pub fn remember(window: &Window) {
-    if window.is_minimized().unwrap_or(false) {
+    if window.is_minimized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return;
     }
     let (Ok(inner), Ok(position), Ok(scale)) = (
