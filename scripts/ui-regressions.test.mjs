@@ -31,3 +31,8 @@ test("view transition CSS defines .view-leaving fadeOut animation", () => {
   const css = read("ui/styles.css");
   assert.match(css, /\.view-leaving\s*\{[\s\S]*?animation:\s*fadeOut/);
 });
+
+test("unauthorized start_link refusal maps to signin-refused instead of offline", () => {
+  const main = read("ui/js/main.js");
+  assert.match(main, /unauthorized:\s*"signin-refused"/);
+});

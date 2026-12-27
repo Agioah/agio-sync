@@ -308,6 +308,9 @@ fn should_recover_unauthorized(err: &ApiError) -> bool {
 /// The refusals of the Vault's start that the window shows with a screen of their own: the account has its two PCs,
 /// this PC already has a key, or the Vault asks it to wait a minute. `None` for any other failure.
 fn start_refusal(err: &ApiError) -> Option<&'static str> {
+    if should_recover_unauthorized(err) {
+        return Some("unauthorized");
+    }
     match err.error_code()? {
         "max_devices_reached" => Some("max_devices_reached"),
         "has_key" => Some("has_key"),
@@ -1064,11 +1067,13 @@ mod tests {
 
     #[test]
     fn only_unauthorized_start_errors_trigger_guest_token_recovery() {
-        assert!(should_recover_unauthorized(&ApiError::Unauthorized {
+        let unauthorized = ApiError::Unauthorized {
             status: 401,
             code: Some("unauthorized".to_owned()),
             message: "Unauthorized".to_owned(),
-        }));
+        };
+        assert!(should_recover_unauthorized(&unauthorized));
+        assert_eq!(start_refusal(&unauthorized), Some("unauthorized"));
         assert!(!should_recover_unauthorized(&refused("rate_limited", 429)));
         assert!(!should_recover_unauthorized(&refused("boom", 500)));
         assert!(!should_recover_unauthorized(&ApiError::Transport(

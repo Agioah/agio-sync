@@ -450,6 +450,7 @@
     rate_limited: "signin-rate-limited",
     guest_limit: "signin-guest-limit",
     refused: "signin-refused",
+    unauthorized: "signin-refused",
   };
 
   // Every sign-in button starts here: the PC registers as a guest when it has no token, asks for a code and waits for
