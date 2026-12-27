@@ -694,6 +694,88 @@ pub fn ensure_guest_token(
     .map(Option::flatten)
 }
 
+/// Whether a rejected (401) token may be cleared so the device can register as a guest again.
+/// Paid license key devices (`device_stored && !is_guest`) are never silently wiped.
+fn may_clear_stale_token(device_stored: bool, is_guest: bool) -> bool {
+    !device_stored || is_guest
+}
+
+/// Clears a rejected (401) guest token and its device/account flags while keeping `machine_id`, so the caller can
+/// register a fresh guest token and reopen sign-in cleanly. Never clears a paid license key device.
+pub fn clear_stale_guest_token(app: &AppHandle, logger: &Logger) -> bool {
+    let trace = TraceContext::new();
+    let device_stored = read_device_id(app).is_some();
+    if !may_clear_stale_token(device_stored, read_guest_flag(app)) {
+        logger.warn(
+            "activation",
+            "stale_key_token_kept",
+            &trace,
+            0,
+            serde_json::json!({}),
+        );
+        return false;
+    }
+    if uses_keyring(crate::paths::isolated_root().is_some()) {
+        match token_entry().and_then(|entry| entry.delete_credential().map_err(from_keyring)) {
+            Ok(()) => {}
+            Err(err) if err.kind == "no_entry" => {}
+            Err(err) => logger.warn(
+                "activation",
+                "token_keyring_delete_failed",
+                &trace,
+                0,
+                serde_json::json!({ "error_kind": err.kind, "error": err.message }),
+            ),
+        }
+    }
+    match fallback_token_path(app) {
+        Ok(path) => match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => logger.warn(
+                "activation",
+                "token_fallback_delete_failed",
+                &trace,
+                0,
+                serde_json::json!({ "error": err.to_string() }),
+            ),
+        },
+        Err(err) => logger.warn(
+            "activation",
+            "token_fallback_path_failed",
+            &trace,
+            0,
+            serde_json::json!({ "error": err }),
+        ),
+    }
+    if let Ok(path) = state_path(app) {
+        if let Ok(raw) = fs::read(&path) {
+            if let Some(mut state) = parse_state(&raw).or_else(|| lenient_state(&raw)) {
+                state.device_id = None;
+                state.guest = false;
+                state.account = false;
+                if let Err(err) = write_state(&path, &state) {
+                    logger.warn(
+                        "activation",
+                        "guest_state_reset_failed",
+                        &trace,
+                        0,
+                        serde_json::json!({ "error": err }),
+                    );
+                }
+            }
+        }
+    }
+    logger.warn(
+        "activation",
+        "guest_token_cleared",
+        &trace,
+        0,
+        serde_json::json!({}),
+    );
+    true
+}
+
 /// The registration itself, with the gate already held by `ensure_guest_token`.
 fn register_new_guest(app: &AppHandle, logger: &Logger) -> Result<Option<GuestAccess>, ApiError> {
     let trace = TraceContext::new();
@@ -1198,5 +1280,13 @@ mod tests {
             serde_json::to_value(ActivationError::MissingKey).expect("json"),
             "missing_key"
         );
+    }
+
+    #[test]
+    fn stale_401_clears_guest_or_missing_device_but_never_a_key_device() {
+        assert!(may_clear_stale_token(false, false));
+        assert!(may_clear_stale_token(false, true));
+        assert!(may_clear_stale_token(true, true));
+        assert!(!may_clear_stale_token(true, false));
     }
 }

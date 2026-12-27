@@ -263,6 +263,16 @@
       return;
     }
 
+    if (runtime && runtime.update && runtime.update.status === "required") {
+      showProblem({
+        title: t("problem.blocked_title"),
+        body: t("problem.blocked_body", { version: runtime.update.version }),
+        primaryText: runtime.update.installing ? t("main.update_installing") : t("main.update_install"),
+        onPrimary: handleInstallUpdate,
+      });
+      return;
+    }
+
     if (settings && !settings.setup_done) {
       $("panel-first-run").classList.remove("hidden");
       const signIn = $("btn-fr-signin");
@@ -272,16 +282,6 @@
       const on = !!settings.share_price_updates;
       sw.classList.toggle("on", on);
       sw.setAttribute("aria-checked", String(on));
-      return;
-    }
-
-    if (runtime && runtime.update && runtime.update.status === "required") {
-      showProblem({
-        title: t("problem.blocked_title"),
-        body: t("problem.blocked_body", { version: runtime.update.version }),
-        primaryText: runtime.update.installing ? t("main.update_installing") : t("main.update_install"),
-        onPrimary: handleInstallUpdate,
-      });
       return;
     }
 
@@ -450,6 +450,7 @@
     rate_limited: "signin-rate-limited",
     guest_limit: "signin-guest-limit",
     refused: "signin-refused",
+    unauthorized: "signin-refused",
   };
 
   // Every sign-in button starts here: the PC registers as a guest when it has no token, asks for a code and waits for
