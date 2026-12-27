@@ -7,7 +7,7 @@
 
   const REGIONS = ["us", "eu", "kr", "tw"];
   const RULESETS = ["normal", "pvp", "roleplay", "roleplay_pvp"];
-  const FACTIONS = ["alliance", "horde"];
+  const FACTIONS = ["alliance", "horde", "neutral"];
 
   let settings = null;
   let detected = null;
@@ -122,7 +122,7 @@
               showMessage($("opt-message"), t("problem.wow_running"), "info");
               return;
             }
-            await invoke("restore_backup", { account_id: accountId, file: entry.file });
+            await invoke("restore_backup", { accountId, file: entry.file });
             showMessage($("opt-message"), "OK", "ok");
           } catch (err) {
             reportError("restore_backup", err);
@@ -163,13 +163,17 @@
   function bindEvents() {
     $("btn-opt-folder").addEventListener("click", async () => {
       try {
-        const res = await invoke("pick_addon_folder");
-        if (res && res.status === "chosen") {
+        const res = await invoke("pick_addon_folder", {
+          title: t("problem.choose_folder"),
+        });
+        if (res && res.status === "chosen" && res.path) {
+          await save({ output_dir: res.path });
           detected = await invoke("detect_state");
           renderAll();
         }
       } catch (err) {
         reportError("pick_addon_folder", err);
+        showMessage($("opt-message"), String(err), "error");
       }
     });
 
@@ -225,7 +229,7 @@
       const key = $("opt-key-input").value.trim();
       if (!key) return;
       try {
-        await invoke("activate_license", { key });
+        await invoke("activate_license", { activationKey: key });
         account = await invoke("get_account_status");
         $("opt-key-box").classList.add("hidden");
         showMessage($("opt-message"), t("options.key_ok"), "ok");

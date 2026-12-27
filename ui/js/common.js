@@ -146,16 +146,16 @@
         if (wasHidden && animate) enter(view);
       } else if (animate && !view.classList.contains("hidden")) {
         view.classList.add("view-leaving");
-        view.addEventListener(
-          "animationend",
-          () => {
-            // Shown again in the meantime: keep it on screen.
-            if (view.dataset.view === document.body.dataset.view) return;
-            view.classList.remove("view-leaving");
-            view.classList.add("hidden");
-          },
-          { once: true },
-        );
+        const finishLeave = () => {
+          clearTimeout(view.leaveTimer);
+          // Shown again in the meantime: keep it on screen.
+          if (view.dataset.view === document.body.dataset.view) return;
+          view.classList.remove("view-leaving");
+          view.classList.add("hidden");
+        };
+        clearTimeout(view.leaveTimer);
+        view.leaveTimer = setTimeout(finishLeave, 240);
+        view.addEventListener("animationend", finishLeave, { once: true });
       } else {
         view.classList.remove("view-leaving");
         view.classList.add("hidden");

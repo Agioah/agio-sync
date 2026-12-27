@@ -684,8 +684,8 @@ select {
 
 /* Options view (short, single page, no tabs, no Save/Cancel) */
 .options-content {
-  padding: 12px 20px 14px;
-  max-width: 520px;
+  padding: 20px 28px 24px;
+  max-width: 680px;
   width: 100%;
   margin: 0 auto;
   display: flex;
@@ -845,12 +845,32 @@ select {
   }
 }
 
+@keyframes fadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
 .enter {
   animation: fadeIn 180ms ease both;
 }
 
 .enter-back {
   animation: fadeIn 180ms ease both;
+}
+
+.view-leaving {
+  position: absolute;
+  inset: var(--titlebar-h, 40px) 0 0 0;
+  pointer-events: none;
+  animation: fadeOut 140ms ease both;
+}
+
+.leaving {
+  animation: fadeOut 160ms ease both;
 }
 
 @media (prefers-reduced-motion: reduce) {
