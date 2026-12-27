@@ -300,6 +300,11 @@ pub async fn start_link(app: AppHandle) -> Result<StartOut, String> {
         .map_err(|err| err.to_string())?
 }
 
+/// Whether a `start` error means the stored device token was rejected (401) and should trigger guest re-registration.
+fn should_recover_unauthorized(err: &ApiError) -> bool {
+    matches!(err, ApiError::Unauthorized { .. })
+}
+
 /// The refusals of the Vault's start that the window shows with a screen of their own: the account has its two PCs,
 /// this PC already has a key, or the Vault asks it to wait a minute. `None` for any other failure.
 fn start_refusal(err: &ApiError) -> Option<&'static str> {
@@ -357,7 +362,7 @@ fn start_blocking(app: &AppHandle) -> Result<StartOut, String> {
             };
         }
     }
-    let client = match client_for(app, &logger, &trace) {
+    let mut client = match client_for(app, &logger, &trace) {
         Ok(client) => client,
         Err(err) => {
             with_memory(app, |m| m.end_with(Phase::Offline));
@@ -371,7 +376,47 @@ fn start_blocking(app: &AppHandle) -> Result<StartOut, String> {
             return Err(err);
         }
     };
-    match client.start(&trace.child_span()) {
+    let start_result = match client.start(&trace.child_span()) {
+        Err(ref err)
+            if should_recover_unauthorized(err)
+                && activation::clear_stale_guest_token(app, &logger) =>
+        {
+            match activation::ensure_guest_token(app, &logger) {
+                Ok(access) => {
+                    if let Some(access) = access {
+                        background::set_guest(app, guest::state_from_access(Some(&access)));
+                    }
+                    match client_for(app, &logger, &trace) {
+                        Ok(fresh) => {
+                            client = fresh;
+                            client.start(&trace.child_span())
+                        }
+                        Err(err) => {
+                            with_memory(app, |m| m.end_with(Phase::Offline));
+                            logger.error(
+                                "link",
+                                "link_start_failed",
+                                &trace,
+                                elapsed_ms(started),
+                                json!({ "error": err }),
+                            );
+                            return Err(err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    return match registration_refusal(&err) {
+                        Some(refusal) => Ok(registration_refused(
+                            app, &logger, &trace, started, refusal, &err,
+                        )),
+                        None => start_failed(app, &logger, &trace, started, &err),
+                    };
+                }
+            }
+        }
+        other => other,
+    };
+    match start_result {
         Ok(start) => {
             let duration_ms = elapsed_ms(started);
             if !is_link_code(&start.code) {
@@ -1015,5 +1060,19 @@ mod tests {
         assert_eq!(out.period_seconds, Some(3600));
         assert_eq!(out.last_fetch_at.as_deref(), Some("2026-12-25T08:00:00Z"));
         assert_eq!(out.next_fetch_at, None);
+    }
+
+    #[test]
+    fn only_unauthorized_start_errors_trigger_guest_token_recovery() {
+        assert!(should_recover_unauthorized(&ApiError::Unauthorized {
+            status: 401,
+            code: Some("unauthorized".to_owned()),
+            message: "Unauthorized".to_owned(),
+        }));
+        assert!(!should_recover_unauthorized(&refused("rate_limited", 429)));
+        assert!(!should_recover_unauthorized(&refused("boom", 500)));
+        assert!(!should_recover_unauthorized(&ApiError::Transport(
+            "down".to_owned()
+        )));
     }
 }
