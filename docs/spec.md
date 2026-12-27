@@ -25,7 +25,7 @@ The Worker and Agio Vault are a separate, private project.
 - **Account link (sign in).** The window's sign-in links this PC to a player's account on the website, which asks for the
   Discord or Google sign-in; the app never sees a password and names no provider (the Vault's status carries none). The
   app has no sign-in choice screen: every sign-in button starts the same flow. The flow, with the device's token as the
-  bearer on every route (the api spec, Device link):
+  bearer and `X-Machine-Id` on every route (the api spec, Device link):
   0. A PC with no token registers first as a guest (`ensure_guest_token`). The registration runs under the same gate as
      the sync pass, so the two never register twice and neither loses the token. A key device is never replaced.
   1. `POST /v1/link/start` answers a code, `expires_in` and `poll_seconds`. The app opens the account page
