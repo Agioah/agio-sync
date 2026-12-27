@@ -36,3 +36,10 @@ test("unauthorized start_link refusal maps to signin-refused instead of offline"
   const main = read("ui/js/main.js");
   assert.match(main, /unauthorized:\s*"signin-refused"/);
 });
+
+test("required update screen takes priority over the first-run welcome screen", () => {
+  const main = read("ui/js/main.js");
+  const requiredIdx = main.indexOf('runtime.update.status === "required"');
+  const firstRunIdx = main.indexOf("if (settings && !settings.setup_done)");
+  assert.ok(requiredIdx !== -1 && firstRunIdx !== -1 && requiredIdx < firstRunIdx);
+});

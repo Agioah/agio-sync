@@ -307,6 +307,122 @@ fn publish(app: &AppHandle) {
     }
 }
 
+/// Minimum time between automatic startup update checks (24 hours).
+pub const STARTUP_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
+const LAST_CHECK_FILENAME: &str = "last-update-check";
+
+/// Whether the startup update check should run given the last recorded Unix timestamp (seconds).
+pub fn should_check_on_startup(last_unix: Option<u64>, now_unix: u64) -> bool {
+    last_unix.is_none_or(|last| now_unix.saturating_sub(last) >= STARTUP_CHECK_INTERVAL_SECS)
+}
+
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn last_check_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(crate::paths::local_dir(app)?.join(LAST_CHECK_FILENAME))
+}
+
+fn read_last_check(app: &AppHandle) -> Option<u64> {
+    let path = last_check_path(app).ok()?;
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn write_last_check(app: &AppHandle, unix_secs: u64, logger: &Logger, trace: &TraceContext) {
+    let result = last_check_path(app).and_then(|path| {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, unix_secs.to_string()).map_err(|e| e.to_string())
+    });
+    if let Err(err) = result {
+        logger.warn(
+            "update",
+            "update_last_check_write_failed",
+            trace,
+            0,
+            json!({ "error": err }),
+        );
+    }
+}
+
+/// Checks for an update once per day on app startup without blocking the UI or affecting the normal sync/426 flow.
+pub fn start_daily_check(app: AppHandle) {
+    if channel::is_dev() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let logger = app.state::<AppState>().logger.clone();
+        let trace = TraceContext::new();
+        let now = unix_now_secs();
+        let last = read_last_check(&app);
+        if !should_check_on_startup(last, now) {
+            logger.debug(
+                "update",
+                "update_startup_check_skipped",
+                &trace,
+                0,
+                json!({ "reason": "checked_today" }),
+            );
+            return;
+        }
+        let base = match endpoint::server_url() {
+            Ok(base) => base,
+            Err(err) => {
+                logger.warn(
+                    "update",
+                    "update_startup_check_failed",
+                    &trace,
+                    0,
+                    json!({ "error": err.to_string() }),
+                );
+                return;
+            }
+        };
+        let started = Instant::now();
+        match check(&app, &base, &trace).await {
+            Ok(Some(found)) => {
+                let version = found.version.clone();
+                with_state(&app, |update| {
+                    update.latest = Some(version.clone());
+                });
+                write_last_check(&app, now, &logger, &trace);
+                logger.info(
+                    "update",
+                    "update_startup_check_found",
+                    &trace,
+                    elapsed_ms(started),
+                    json!({ "latest": version }),
+                );
+                publish(&app);
+            }
+            Ok(None) => {
+                write_last_check(&app, now, &logger, &trace);
+                logger.debug(
+                    "update",
+                    "update_startup_check_none",
+                    &trace,
+                    elapsed_ms(started),
+                    json!({}),
+                );
+            }
+            Err(err) => {
+                logger.warn(
+                    "update",
+                    "update_startup_check_failed",
+                    &trace,
+                    elapsed_ms(started),
+                    json!({ "error": err }),
+                );
+            }
+        }
+    });
+}
+
 /// Starts the install on its own task, from the tray menu. The outcome is logged and shown in the window.
 pub fn start_install(app: &AppHandle) {
     let app = app.clone();
@@ -661,5 +777,20 @@ mod tests {
             "http://127.0.0.1:28185/v1/app/update?current={{current_version}}"
         );
         assert!(Url::parse(&url).is_ok());
+    }
+
+    #[test]
+    fn daily_update_check_runs_once_per_day() {
+        assert!(should_check_on_startup(None, 1_000_000));
+        assert!(!should_check_on_startup(Some(1_000_000), 1_000_000 + 3600));
+        assert!(!should_check_on_startup(
+            Some(1_000_000),
+            1_000_000 + STARTUP_CHECK_INTERVAL_SECS - 1
+        ));
+        assert!(should_check_on_startup(
+            Some(1_000_000),
+            1_000_000 + STARTUP_CHECK_INTERVAL_SECS
+        ));
+        assert!(!should_check_on_startup(Some(2_000_000), 1_000_000));
     }
 }

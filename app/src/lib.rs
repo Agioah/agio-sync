@@ -348,6 +348,7 @@ pub fn run() {
                 background::start(app.handle())?;
             }
             tray::refresh(app.handle());
+            update::start_daily_check(app.handle().clone());
             history_pass::start_watching(app.handle());
             let startup = app.handle().clone();
             std::thread::spawn(move || {
