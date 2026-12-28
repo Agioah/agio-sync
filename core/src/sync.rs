@@ -353,6 +353,9 @@ pub fn sync_pass(
 }
 
 /// One pass that also writes `pricebook_status.lua` for the given schedule, and returns what it did.
+///
+/// Only the bridge path (`BridgeClient::sync_realms_from_manifest_traced`) serves several realms because the Worker
+/// serves `/v1/manifest` and `/v1/download/*`, not `/v1/exports/*`.
 pub fn sync_pass_scheduled(
     client: &PricebookClient,
     output_dir: &Path,

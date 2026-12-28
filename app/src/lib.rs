@@ -379,6 +379,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::load_settings,
             commands::save_settings,
+            commands::save_realms,
             commands::detect_state,
             commands::set_ruleset,
             commands::set_manual_selection,

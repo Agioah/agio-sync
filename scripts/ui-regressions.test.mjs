@@ -24,7 +24,8 @@ test("options and main use camelCase IPC args and listen for tray options-open",
   assert.match(main, /invoke\("restore_backup",\s*\{\s*accountId:/);
   assert.match(options, /invoke\("restore_backup",\s*\{\s*accountId[,:]/);
   assert.match(options, /invoke\("activate_license",\s*\{\s*activationKey:/);
-  assert.match(options, /FACTIONS\s*=\s*\["alliance",\s*"horde",\s*"neutral"\]/);
+  assert.match(options, /HOUSE_REGIONS\s*=\s*\["eu",\s*"us",\s*"kr",\s*"tw"\]/);
+  assert.match(options, /HOUSE_FACTIONS\s*=\s*\["alliance",\s*"horde"\]/);
 });
 
 test("view transition CSS defines .view-leaving fadeOut animation", () => {

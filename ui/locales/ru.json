@@ -152,5 +152,9 @@
   "options.houses_duplicate": "Этот аукцион уже есть в списке.",
   "options.tab_general": "Общие",
   "options.tab_houses": "Аукционы",
-  "options.tab_account": "Аккаунт"
+  "options.tab_account": "Аккаунт",
+  "options.houses_faction": "Твоя фракция",
+  "options.houses_max_reached": "Максимум 4 аукциона.",
+  "options.houses_status_missing": "Данных пока нет",
+  "options.houses_status_failed": "Ошибка обновления"
 }

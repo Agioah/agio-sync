@@ -48,10 +48,10 @@
         : null,
     realms:
       state === "manual"
-        ? [{ region: "eu", ruleset: "pvp", primary: true }]
+        ? [{ region: "eu", ruleset: "pvp", faction: "horde", primary: true }]
         : [
-            { region: "eu", ruleset: "normal", primary: true },
-            { region: "us", ruleset: "pvp", primary: false },
+            { region: "eu", ruleset: "normal", faction: "alliance", primary: true },
+            { region: "us", ruleset: "pvp", faction: "horde", primary: false },
           ],
     remembered_rulesets: {},
     start_with_windows: true,
@@ -164,6 +164,10 @@
     next_sync_utc: iso(start + (guest ? 6 * 3600 : 18 * 60)),
     last_sync_unix: firstRun ? 0 : start - 12 * 60,
     item_count: firstRun ? 0 : 7279,
+    realm_statuses: [
+      { region: "eu", ruleset: "normal", status: "ok", error: null },
+      { region: "us", ruleset: "pvp", status: "ok", error: null },
+    ],
     update: {
       status:
         state === "update"
@@ -204,6 +208,10 @@
       const before = languageOut().code;
       Object.assign(settings, structuredClone(next));
       if (languageOut().code !== before) emit("language-changed", languageOut());
+    },
+    save_realms: ({ realms }) => {
+      settings.realms = structuredClone(realms);
+      return structuredClone(settings);
     },
     detect_state: () => ({ ...detected }),
     set_ruleset: ({ ruleset }) => {
