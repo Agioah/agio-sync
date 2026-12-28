@@ -149,5 +149,8 @@
   "options.houses_min_one": "至少需要保留一個拍賣場",
   "options.houses_confirm_add": "新增",
   "options.houses_cancel": "取消",
-  "options.houses_duplicate": "此拍賣場已在清單中。"
+  "options.houses_duplicate": "此拍賣場已在清單中。",
+  "options.tab_general": "一般",
+  "options.tab_houses": "拍賣場",
+  "options.tab_account": "帳號"
 }

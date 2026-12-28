@@ -149,5 +149,8 @@
   "options.houses_min_one": "Debe haber al menos una casa",
   "options.houses_confirm_add": "Agregar",
   "options.houses_cancel": "Cancelar",
-  "options.houses_duplicate": "Esa casa de subastas ya está en la lista."
+  "options.houses_duplicate": "Esa casa de subastas ya está en la lista.",
+  "options.tab_general": "General",
+  "options.tab_houses": "Subastas",
+  "options.tab_account": "Cuenta"
 }

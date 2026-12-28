@@ -149,5 +149,8 @@
   "options.houses_min_one": "At least one house is required",
   "options.houses_confirm_add": "Add",
   "options.houses_cancel": "Cancel",
-  "options.houses_duplicate": "That auction house is already in the list."
+  "options.houses_duplicate": "That auction house is already in the list.",
+  "options.tab_general": "General",
+  "options.tab_houses": "Auctions",
+  "options.tab_account": "Account"
 }

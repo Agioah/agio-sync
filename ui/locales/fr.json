@@ -149,5 +149,8 @@
   "options.houses_min_one": "Au moins un hôtel des ventes est requis",
   "options.houses_confirm_add": "Ajouter",
   "options.houses_cancel": "Annuler",
-  "options.houses_duplicate": "Cet hôtel des ventes est déjà dans la liste."
+  "options.houses_duplicate": "Cet hôtel des ventes est déjà dans la liste.",
+  "options.tab_general": "Général",
+  "options.tab_houses": "Enchères",
+  "options.tab_account": "Compte"
 }

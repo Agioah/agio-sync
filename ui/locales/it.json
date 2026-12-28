@@ -149,5 +149,8 @@
   "options.houses_min_one": "È richiesta almeno una casa d'aste",
   "options.houses_confirm_add": "Aggiungi",
   "options.houses_cancel": "Annulla",
-  "options.houses_duplicate": "Questa casa d'aste è già nella lista."
+  "options.houses_duplicate": "Questa casa d'aste è già nella lista.",
+  "options.tab_general": "Generale",
+  "options.tab_houses": "Aste",
+  "options.tab_account": "Account"
 }

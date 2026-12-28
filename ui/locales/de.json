@@ -149,5 +149,8 @@
   "options.houses_min_one": "Mindestens ein Auktionshaus erforderlich",
   "options.houses_confirm_add": "Hinzufügen",
   "options.houses_cancel": "Abbrechen",
-  "options.houses_duplicate": "Dieses Auktionshaus ist bereits in der Liste."
+  "options.houses_duplicate": "Dieses Auktionshaus ist bereits in der Liste.",
+  "options.tab_general": "Allgemein",
+  "options.tab_houses": "Auktionen",
+  "options.tab_account": "Konto"
 }

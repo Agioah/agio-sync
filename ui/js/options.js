@@ -1,4 +1,4 @@
-// Compact Options controller: one short page, max 6 rows, saves immediately on change.
+// Compact Options controller: 3 tabs (General, Houses, Account), saves immediately on change.
 (function () {
   "use strict";
 
@@ -7,6 +7,15 @@
 
   const HOUSE_REGIONS = ["eu", "us"];
   const HOUSE_RULESETS = ["normal", "pvp", "roleplay", "roleplay_pvp", "hardcore"];
+  const TAB_ALIASES = {
+    general: "general",
+    window: "general",
+    notifications: "general",
+    houses: "houses",
+    auction: "houses",
+    account: "account",
+    backups: "account",
+  };
 
   let settings = null;
   let detected = null;
@@ -15,6 +24,26 @@
   let addOpen = false;
   let draftRegion = "eu";
   let draftRuleset = "normal";
+  let activeTab = "general";
+
+  function selectTab(rawTab, { focus = false } = {}) {
+    const tab = TAB_ALIASES[rawTab] || "general";
+    activeTab = tab;
+    const tabs = Array.from(document.querySelectorAll('#view-options [role="tab"]'));
+    for (const btn of tabs) {
+      const on = btn.dataset.tab === tab;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-selected", String(on));
+      btn.tabIndex = on ? 0 : -1;
+      if (on && focus) btn.focus();
+      const panelId = btn.getAttribute("aria-controls");
+      const panel = panelId ? $(panelId) : null;
+      if (panel) {
+        panel.hidden = !on;
+        panel.classList.toggle("hidden", !on);
+      }
+    }
+  }
 
   function setSwitch(el, on) {
     el.classList.toggle("on", !!on);
@@ -379,6 +408,26 @@
       await setLanguage(lang.code, lang.tag);
       renderAll();
     });
+
+    const tablist = document.querySelector('#view-options [role="tablist"]');
+    if (tablist) {
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      for (const btn of tabs) {
+        btn.addEventListener("click", () => selectTab(btn.dataset.tab));
+      }
+      tablist.addEventListener("keydown", (event) => {
+        const idx = tabs.indexOf(document.activeElement);
+        if (idx === -1) return;
+        let next = null;
+        if (event.key === "ArrowRight") next = (idx + 1) % tabs.length;
+        else if (event.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = tabs.length - 1;
+        if (next === null) return;
+        event.preventDefault();
+        selectTab(tabs[next].dataset.tab, { focus: true });
+      });
+    }
   }
 
   // The language list: the automatic entry first (its label follows the window's language), then each language by its
@@ -393,12 +442,13 @@
   }
 
   let bound = false;
-  async function open() {
+  async function open(tab) {
     if (!bound) {
       bindEvents();
       bound = true;
     }
     addOpen = false;
+    selectTab(tab || activeTab);
     showMessage($("opt-message"), "");
     const [s, d, a, info, lang] = await Promise.all([
       invoke("load_settings"),

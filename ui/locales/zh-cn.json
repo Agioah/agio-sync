@@ -149,5 +149,8 @@
   "options.houses_min_one": "至少保留一个拍卖行",
   "options.houses_confirm_add": "添加",
   "options.houses_cancel": "取消",
-  "options.houses_duplicate": "该拍卖行已在列表中。"
+  "options.houses_duplicate": "该拍卖行已在列表中。",
+  "options.tab_general": "常规",
+  "options.tab_houses": "拍卖行",
+  "options.tab_account": "账号"
 }

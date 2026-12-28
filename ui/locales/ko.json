@@ -149,5 +149,8 @@
   "options.houses_min_one": "최소 하나의 경매장이 필요합니다",
   "options.houses_confirm_add": "추가",
   "options.houses_cancel": "취소",
-  "options.houses_duplicate": "이미 목록에 있는 경매장입니다."
+  "options.houses_duplicate": "이미 목록에 있는 경매장입니다.",
+  "options.tab_general": "일반",
+  "options.tab_houses": "경매장",
+  "options.tab_account": "계정"
 }

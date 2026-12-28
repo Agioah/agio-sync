@@ -149,5 +149,8 @@
   "options.houses_min_one": "É necessário manter ao menos uma casa",
   "options.houses_confirm_add": "Adicionar",
   "options.houses_cancel": "Cancelar",
-  "options.houses_duplicate": "Esta casa de leilões já está na lista."
+  "options.houses_duplicate": "Esta casa de leilões já está na lista.",
+  "options.tab_general": "Geral",
+  "options.tab_houses": "Leilões",
+  "options.tab_account": "Conta"
 }

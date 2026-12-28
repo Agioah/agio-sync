@@ -585,9 +585,9 @@
     });
   }
 
-  function openOptions({ animate = true } = {}) {
+  function openOptions({ animate = true, tab = null } = {}) {
     showView("options", { animate });
-    if (window.AgioOptions) return window.AgioOptions.open();
+    if (window.AgioOptions) return window.AgioOptions.open(tab);
   }
 
   async function closeOptions() {
@@ -612,13 +612,13 @@
     await refresh();
 
     if (window.AGIO_INITIAL_VIEW && window.AGIO_INITIAL_VIEW.view === "options") {
-      await openOptions({ animate: false });
+      await openOptions({ animate: false, tab: window.AGIO_INITIAL_VIEW.tab || "general" });
     } else if (window.AGIO_INITIAL_VIEW && window.AGIO_INITIAL_VIEW.mode) {
       uiMode = window.AGIO_INITIAL_VIEW.mode;
       render();
     }
 
-    listen("options-open", () => openOptions());
+    listen("options-open", ({ payload }) => openOptions({ tab: payload && payload.tab }));
     listen("language-changed", async ({ payload }) => {
       await setLanguage(payload.code, payload.tag);
       render();

@@ -47,6 +47,15 @@ pub struct ManualSelection {
     pub faction: String,
 }
 
+/// One auction house configured in the Options list (region + ruleset, with one marked primary).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedRealm {
+    pub region: String,
+    pub ruleset: String,
+    #[serde(default)]
+    pub primary: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -56,6 +65,8 @@ pub struct AppSettings {
     pub auto_sync: bool,
     pub detect_from_game: bool,
     pub manual_selection: Option<ManualSelection>,
+    #[serde(default)]
+    pub realms: Vec<SavedRealm>,
     /// Ruleset remembered per character, keyed by `<region>/<Name@realm>`.
     pub remembered_rulesets: BTreeMap<String, String>,
     pub start_with_windows: bool,
@@ -86,6 +97,7 @@ impl Default for AppSettings {
             auto_sync: true,
             detect_from_game: true,
             manual_selection: None,
+            realms: Vec::new(),
             remembered_rulesets: BTreeMap::new(),
             start_with_windows: true,
             start_minimized: false,
@@ -382,5 +394,31 @@ mod tests {
         assert_eq!(settings.language, "xx");
         let (auto, _) = AppSettings::from_json_str(r#"{"language":"auto"}"#).expect("parses");
         assert_eq!(auto.language, crate::i18n::AUTO);
+    }
+
+    #[test]
+    fn realms_defaults_empty_for_old_files_and_round_trips_through_json() {
+        let (old, _) =
+            AppSettings::from_json_str(r#"{"version": 2}"#).expect("parse v2 without realms");
+        assert!(old.realms.is_empty());
+
+        let settings = AppSettings {
+            realms: vec![
+                SavedRealm {
+                    region: "eu".to_owned(),
+                    ruleset: "normal".to_owned(),
+                    primary: true,
+                },
+                SavedRealm {
+                    region: "us".to_owned(),
+                    ruleset: "pvp".to_owned(),
+                    primary: false,
+                },
+            ],
+            ..AppSettings::default()
+        };
+        let raw = serde_json::to_string(&settings).expect("serializes");
+        let (back, _) = AppSettings::from_json_str(&raw).expect("parses");
+        assert_eq!(back.realms, settings.realms);
     }
 }

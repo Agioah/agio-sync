@@ -12,10 +12,10 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 
 pub const MAIN_LABEL: &str = "main";
 /// Default size when nothing is remembered (logical pixels).
-pub const DEFAULT_SIZE: (f64, f64) = (900.0, 640.0);
+pub const DEFAULT_SIZE: (f64, f64) = (460.0, 560.0);
 /// Smallest and largest size the owner can resize to (logical pixels). The window never maximizes.
-pub const MIN_SIZE: (f64, f64) = (760.0, 600.0);
-pub const MAX_SIZE: (f64, f64) = (1280.0, 860.0);
+pub const MIN_SIZE: (f64, f64) = (460.0, 560.0);
+pub const MAX_SIZE: (f64, f64) = (460.0, 560.0);
 /// Event sent to a window that is already open when another entry point asks for the Options view.
 pub const OPTIONS_EVENT: &str = "options-open";
 const STATE_FILE: &str = "window-state.json";
@@ -30,10 +30,8 @@ pub enum View {
 /// The tab the Options view opens on. Unknown or missing values open `general`.
 pub fn tab_from(raw: Option<&str>) -> &'static str {
     match raw.map(str::trim) {
-        Some("window") => "window",
-        Some("auction") => "auction",
-        Some("notifications") => "notifications",
-        Some("backups") => "backups",
+        Some("houses") | Some("auction") => "houses",
+        Some("account") | Some("backups") => "account",
         _ => "general",
     }
 }
@@ -241,12 +239,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tabs_are_the_five_of_the_options_view() {
-        assert_eq!(tab_from(Some("window")), "window");
-        assert_eq!(tab_from(Some("auction")), "auction");
-        assert_eq!(tab_from(Some(" notifications ")), "notifications");
-        assert_eq!(tab_from(Some("backups")), "backups");
+    fn default_and_min_size_match_compact_window() {
+        assert_eq!(DEFAULT_SIZE, (460.0, 560.0));
+        assert_eq!(MIN_SIZE, (460.0, 560.0));
+        assert_eq!(MAX_SIZE, (460.0, 560.0));
+    }
+
+    #[test]
+    fn tabs_are_the_three_of_the_options_view() {
         assert_eq!(tab_from(Some("general")), "general");
+        assert_eq!(tab_from(Some("houses")), "houses");
+        assert_eq!(tab_from(Some("auction")), "houses");
+        assert_eq!(tab_from(Some("account")), "account");
+        assert_eq!(tab_from(Some(" backups ")), "account");
     }
 
     #[test]

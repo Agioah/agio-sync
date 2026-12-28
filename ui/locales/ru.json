@@ -149,5 +149,8 @@
   "options.houses_min_one": "Должен остаться хотя бы один аукцион",
   "options.houses_confirm_add": "Добавить",
   "options.houses_cancel": "Отмена",
-  "options.houses_duplicate": "Этот аукцион уже есть в списке."
+  "options.houses_duplicate": "Этот аукцион уже есть в списке.",
+  "options.tab_general": "Общие",
+  "options.tab_houses": "Аукционы",
+  "options.tab_account": "Аккаунт"
 }
