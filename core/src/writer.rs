@@ -1330,6 +1330,54 @@ pub fn active_file_series(text: &str) -> Option<(String, String)> {
     Some((faction, external_key))
 }
 
+/// Whether `path` holds a rendered active pricebook with at least one item row (and is not missing or an empty
+/// placeholder stub such as those shipped in addon packages).
+pub fn active_file_has_data(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    active_text_has_data(&text)
+}
+
+/// Pure check on the contents of `pricebook_active.lua` (see [`active_file_has_data`]).
+pub fn active_text_has_data(text: &str) -> bool {
+    if active_file_series(text).is_none() || !text.contains("ns.PricebookData") {
+        return false;
+    }
+    let mut in_data = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !in_data {
+            if trimmed == "data = {" {
+                in_data = true;
+            }
+            continue;
+        }
+        if trimmed == "}," || trimmed == "}" {
+            return false;
+        }
+        if trimmed.starts_with('[') {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `path` holds a rendered houses file written by Agio Sync (and is not missing or an empty placeholder stub).
+pub fn houses_file_has_data(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    houses_text_has_data(&text)
+}
+
+/// Pure check on the contents of `pricebook_houses.lua` (see [`houses_file_has_data`]).
+pub fn houses_text_has_data(text: &str) -> bool {
+    text.contains("ns.PricebookHouses")
+        && text.contains(&format!("schema = \"{HOUSES_SCHEMA}\""))
+        && text.contains("region =")
+}
+
 /// The value of a string field of the series table, as [`render_lua`] writes it (`    field = "value",`). The value is
 /// taken as it is, without unescaping: the series keys of the server are plain text.
 fn lua_header_string(text: &str, field: &str) -> Option<String> {
@@ -2792,5 +2840,26 @@ mod addon_format_tests {
             "nothing written"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_and_houses_data_checks_reject_empty_addon_stubs() {
+        let stub = "-- Placeholder shipped with the addon\nlocal _, ns = ...\nns.PricebookData = { items = { data = {} } }\n";
+        assert!(!active_text_has_data(stub));
+        assert!(!active_text_has_data(""));
+
+        let houses_stub = "-- Placeholder\nlocal _, ns = ...\nns.PricebookHouses = {}\n";
+        assert!(!houses_text_has_data(houses_stub));
+
+        let book: PricebookOut = serde_json::from_str(SAMPLE_JSON).expect("sample");
+        let rendered = render_lua(&book);
+        assert!(active_text_has_data(&rendered));
+
+        let mut empty_book = book;
+        empty_book.items.data.clear();
+        assert!(!active_text_has_data(&render_lua(&empty_book)));
+
+        let houses_rendered = render_houses_lua("us", "normal", &BTreeMap::new());
+        assert!(houses_text_has_data(&houses_rendered));
     }
 }

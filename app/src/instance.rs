@@ -82,6 +82,21 @@ pub fn launched_by_autostart() -> bool {
     std::env::args().any(|arg| arg == crate::channel::AUTOSTART_ARG)
 }
 
+/// Whether this process was launched with an explicit `--show` flag.
+pub fn launched_with_show() -> bool {
+    std::env::args().any(|arg| arg == crate::channel::SHOW_ARG)
+}
+
+/// Whether the main window stays hidden in the tray at startup. Pure, so the rule is testable.
+pub fn should_start_in_tray(
+    start_minimized: bool,
+    autostart: bool,
+    show_flag: bool,
+    post_update_tray: bool,
+) -> bool {
+    !show_flag && (start_minimized || autostart || post_update_tray)
+}
+
 /// Takes the shared mutex. Returns [`Start::AlreadyOpen`] when another Agio Sync (either channel) holds it.
 #[cfg(windows)]
 pub fn acquire() -> Result<Start, String> {
@@ -123,5 +138,14 @@ mod decision_tests {
     #[test]
     fn a_manual_launch_keeps_the_notice_when_the_other_channel_is_open() {
         assert_eq!(already_open_action(false), AlreadyOpenAction::Notify);
+    }
+
+    #[test]
+    fn start_in_tray_respects_start_minimized_autostart_update_and_show_override() {
+        assert!(!should_start_in_tray(false, false, false, false));
+        assert!(should_start_in_tray(true, false, false, false));
+        assert!(should_start_in_tray(false, true, false, false));
+        assert!(should_start_in_tray(false, false, false, true));
+        assert!(!should_start_in_tray(true, true, true, true));
     }
 }

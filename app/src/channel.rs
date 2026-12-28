@@ -29,6 +29,8 @@ pub fn product_name() -> &'static str {
 
 /// The argument the autostart entry passes at Windows sign-in, so a sign-in launch can be told from a manual one.
 pub const AUTOSTART_ARG: &str = "--autostart";
+/// The argument that forces showing the main window on startup even when `start_minimized` or `--autostart` is active.
+pub const SHOW_ARG: &str = "--show";
 
 #[cfg(test)]
 mod tests {

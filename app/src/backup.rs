@@ -70,7 +70,8 @@ pub fn file_name_for(now: DateTime<Utc>) -> String {
     format!("{FILE_PREFIX}{}{FILE_SUFFIX}", now.format("%Y%m%d-%H%M%S"))
 }
 
-/// Whether a name is a copy name this module writes. Used before a name from the UI touches the disk.
+/// Whether a name is a copy name this module writes (`Agio-YYYYMMDD-HHMMSS.lua` or with `-N` collision suffix).
+/// Used before a name from the UI touches the disk.
 pub fn is_copy_name(name: &str) -> bool {
     let Some(core) = name
         .strip_prefix(FILE_PREFIX)
@@ -78,11 +79,49 @@ pub fn is_copy_name(name: &str) -> bool {
     else {
         return false;
     };
-    core.len() == 15
-        && core.as_bytes()[8] == b'-'
-        && core
+    let (stamp, suffix) = match core.split_once('-') {
+        Some((date, rest)) => match rest.split_once('-') {
+            Some((time, seq)) => (format!("{date}-{time}"), Some(seq)),
+            None => (core.to_owned(), None),
+        },
+        None => return false,
+    };
+    let stamp_ok = stamp.len() == 15
+        && stamp.as_bytes()[8] == b'-'
+        && stamp
             .char_indices()
-            .all(|(i, c)| i == 8 || c.is_ascii_digit())
+            .all(|(i, c)| i == 8 || c.is_ascii_digit());
+    let suffix_ok =
+        suffix.is_none_or(|seq| !seq.is_empty() && seq.bytes().all(|b| b.is_ascii_digit()));
+    stamp_ok && suffix_ok
+}
+
+/// Collision sequence number of a copy name (`0` for `Agio-YYYYMMDD-HHMMSS.lua`, `N` for `...-N.lua`).
+fn copy_sequence(file: &str) -> u64 {
+    file.strip_prefix(FILE_PREFIX)
+        .and_then(|rest| rest.strip_suffix(FILE_SUFFIX))
+        .and_then(|core| core.get(16..))
+        .and_then(|seq| seq.parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn unique_file_name(account_dir: &Path, index: &BackupIndex, now: DateTime<Utc>) -> String {
+    let base = file_name_for(now);
+    let exists = |name: &str| {
+        account_dir.join(name).exists() || index.entries.iter().any(|entry| entry.file == name)
+    };
+    if !exists(&base) {
+        return base;
+    }
+    let stem = base.strip_suffix(FILE_SUFFIX).unwrap_or(&base);
+    let mut seq = 1u64;
+    loop {
+        let candidate = format!("{stem}-{seq}{FILE_SUFFIX}");
+        if !exists(&candidate) {
+            return candidate;
+        }
+        seq += 1;
+    }
 }
 
 /// The UTC day number of an instant.
@@ -94,14 +133,17 @@ pub fn utc_day(now: DateTime<Utc>) -> i64 {
 /// [`RETENTION_DAYS`] days (`today` included).
 pub fn keep_set(entries: &[BackupEntry], today: i64) -> BTreeSet<String> {
     let mut keep = BTreeSet::new();
-    if let Some(newest) = entries.iter().max_by_key(|e| e.created_unix) {
+    if let Some(newest) = entries
+        .iter()
+        .max_by_key(|e| (e.created_unix, copy_sequence(&e.file)))
+    {
         keep.insert(newest.file.clone());
     }
     for day in (today - RETENTION_DAYS + 1)..=today {
         let newest_of_day = entries
             .iter()
             .filter(|e| e.utc_day == day)
-            .max_by_key(|e| e.created_unix);
+            .max_by_key(|e| (e.created_unix, copy_sequence(&e.file)));
         if let Some(entry) = newest_of_day {
             keep.insert(entry.file.clone());
         }
@@ -169,14 +211,17 @@ pub fn save_copy(
         return Ok(None);
     }
     let mut index = load_index(account_dir)?;
-    let newest = index.entries.iter().max_by_key(|e| e.created_unix);
+    let newest = index
+        .entries
+        .iter()
+        .max_by_key(|e| (e.created_unix, copy_sequence(&e.file)));
     if let Some(newest) = newest {
         if fs::read(account_dir.join(&newest.file)).ok().as_deref() == Some(source) {
             return Ok(None);
         }
     }
 
-    let file = file_name_for(now);
+    let file = unique_file_name(account_dir, &index, now);
     write_atomic(&account_dir.join(&file), source)?;
     let entry = BackupEntry {
         file,
@@ -186,22 +231,25 @@ pub fn save_copy(
     };
     index.entries.retain(|e| e.file != entry.file);
     index.entries.push(entry.clone());
-    index.entries.sort_by_key(|e| e.created_unix);
+    index
+        .entries
+        .sort_by_key(|e| (e.created_unix, copy_sequence(&e.file)));
     rotate(account_dir, &mut index, utc_day(now));
     save_index(account_dir, &index)?;
     Ok(Some(entry))
 }
 
 /// Restores `file` (a copy of `account_dir`) into `target`. Refused while WoW runs or when the copy is not good.
+/// `is_wow_running` is checked again right before writing `target` to close the TOCTOU window.
 /// When the current `target` is good, it is kept as a copy first.
 pub fn restore(
     account_dir: &Path,
     file: &str,
     target: &Path,
     now: DateTime<Utc>,
-    wow_running: bool,
+    mut is_wow_running: impl FnMut() -> Result<bool, String>,
 ) -> Result<bool, RestoreError> {
-    if wow_running {
+    if is_wow_running().map_err(RestoreError::Io)? {
         return Err(RestoreError::WowRunning);
     }
     if !is_copy_name(file) {
@@ -223,6 +271,9 @@ pub fn restore(
         pre_restore_saved = save_copy(account_dir, &current, now)
             .map_err(RestoreError::Io)?
             .is_some();
+    }
+    if is_wow_running().map_err(RestoreError::Io)? {
+        return Err(RestoreError::WowRunning);
     }
     write_atomic(target, &source).map_err(RestoreError::Io)?;
     Ok(pre_restore_saved)
@@ -360,7 +411,7 @@ pub fn list_all(app: &AppHandle) -> Result<Vec<AccountBackups>, String> {
         let index = load_index(&folder.path())?;
         let account_name = index.account_name.clone();
         let mut entries = index.entries;
-        entries.sort_by_key(|e| std::cmp::Reverse(e.created_unix));
+        entries.sort_by_key(|e| std::cmp::Reverse((e.created_unix, copy_sequence(&e.file))));
         out.push(AccountBackups {
             account_id,
             account_name,
@@ -520,10 +571,58 @@ mod tests {
         let target = dir.join("Agio.lua");
         fs::write(&target, "current").expect("write");
         assert_eq!(
-            restore(&dir, &file, &target, now, true),
+            restore(&dir, &file, &target, now, || Ok(true)),
             Err(RestoreError::WowRunning)
         );
         assert_eq!(fs::read_to_string(&target).expect("read"), "current");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_rechecks_wow_running_right_before_writing_target() {
+        let dir = fresh_dir("wow-toctou");
+        let now = at(2026, 12, 2, 10, 0, 0);
+        save_copy(&dir, GOOD.as_bytes(), now).expect("saves");
+        let file = load_index(&dir).expect("index").entries[0].file.clone();
+        let target = dir.join("Agio.lua");
+        fs::write(&target, "current").expect("write");
+
+        let mut checks = 0usize;
+        let res = restore(&dir, &file, &target, now, || {
+            checks += 1;
+            Ok(checks > 1)
+        });
+        assert_eq!(res, Err(RestoreError::WowRunning));
+        assert_eq!(checks, 2);
+        assert_eq!(fs::read_to_string(&target).expect("read"), "current");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_copy_avoids_overwriting_same_second_backup_files() {
+        let dir = fresh_dir("same-sec");
+        let now = at(2026, 12, 2, 10, 0, 0);
+        let first = save_copy(&dir, GOOD.as_bytes(), now)
+            .expect("saves")
+            .expect("first");
+        let second_content = GOOD.replace("Alpha", "Beta");
+        let second = save_copy(&dir, second_content.as_bytes(), now)
+            .expect("saves")
+            .expect("second");
+        assert_eq!(first.file, "Agio-20261202-100000.lua");
+        assert_eq!(second.file, "Agio-20261202-100000-1.lua");
+        assert!(is_copy_name(&second.file));
+        assert_eq!(
+            fs::read_to_string(dir.join(&second.file)).expect("second saved"),
+            second_content
+        );
+        // A third unique name in the same second increments the suffix when earlier files still exist.
+        fs::write(dir.join(&first.file), GOOD).expect("recreate base");
+        let index = load_index(&dir).expect("index");
+        assert_eq!(
+            unique_file_name(&dir, &index, now),
+            "Agio-20261202-100000-2.lua"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -538,7 +637,7 @@ mod tests {
         let current = GOOD.replace("Alpha", "Omega");
         fs::write(&target, &current).expect("write");
         let now = at(2026, 12, 2, 11, 0, 0);
-        let pre = restore(&dir, &file, &target, now, false).expect("restores");
+        let pre = restore(&dir, &file, &target, now, || Ok(false)).expect("restores");
         assert!(pre, "the current good file was kept");
         assert_eq!(fs::read_to_string(&target).expect("read"), GOOD);
         // Both copies are on the same UTC day, so rotation keeps only the newest of that day: the pre-restore copy.
@@ -560,12 +659,14 @@ mod tests {
                 "Agio-20261202-090000.lua",
                 &target,
                 at(2026, 12, 2, 12, 0, 0),
-                false
+                || Ok(false)
             ),
             Err(RestoreError::CopyNotGood)
         );
         assert_eq!(
-            restore(&dir, "../x.lua", &target, at(2026, 12, 2, 12, 0, 0), false),
+            restore(&dir, "../x.lua", &target, at(2026, 12, 2, 12, 0, 0), || Ok(
+                false
+            )),
             Err(RestoreError::CopyNotFound)
         );
         let _ = fs::remove_dir_all(&dir);

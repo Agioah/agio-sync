@@ -112,96 +112,133 @@
         </div>
       </main>
 
-      <!-- Options: one short page, max 6 rows, saved immediately (no tabs, no Save/Cancel) -->
+      <!-- Options: 3 tabs (General, Houses, Account), saved immediately -->
       <section id="view-options" class="view hidden" data-view="options" aria-labelledby="app-name">
         <div class="options-content">
-          <div class="opt-list">
-            <!-- 1. Account -->
-            <div class="opt-row">
-              <div class="opt-meta">
-                <span class="title-sm" data-i18n="options.account">Cuenta</span>
-                <span id="opt-account-value" class="opt-value"></span>
-              </div>
-              <button id="btn-opt-account" class="btn sm" type="button"></button>
-            </div>
+          <div class="opt-tabs" role="tablist" data-i18n-aria-label="options.title">
+            <button id="tab-opt-general" class="opt-tab on" type="button" role="tab" aria-selected="true" aria-controls="panel-opt-general" data-tab="general" data-i18n="options.tab_general">General</button>
+            <button id="tab-opt-houses" class="opt-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-opt-houses" tabindex="-1" data-tab="houses" data-i18n="options.tab_houses">Subastas</button>
+            <button id="tab-opt-account" class="opt-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-opt-account" tabindex="-1" data-tab="account" data-i18n="options.tab_account">Cuenta</button>
+          </div>
 
-            <!-- 2. Game folder -->
-            <div class="opt-row">
-              <div class="opt-meta">
-                <span class="title-sm" data-i18n="options.folder">Carpeta del juego</span>
-                <span id="opt-folder-value" class="opt-value"></span>
-              </div>
-              <button id="btn-opt-folder" class="btn sm" type="button" data-i18n="options.folder_change">Cambiar</button>
-            </div>
-
-            <!-- 3. House (Automatic or manual pickers) -->
-            <div class="opt-row stack">
-              <div class="opt-row-head">
+          <!-- Tab 1: General -->
+          <div id="panel-opt-general" class="opt-tabpanel" role="tabpanel" aria-labelledby="tab-opt-general">
+            <div class="opt-list">
+              <!-- Game folder -->
+              <div class="opt-row">
                 <div class="opt-meta">
-                  <span class="title-sm" data-i18n="options.house">Casa de subastas</span>
-                  <span id="opt-house-value" class="opt-value"></span>
+                  <span class="title-sm" data-i18n="options.folder">Carpeta del juego</span>
+                  <span id="opt-folder-value" class="opt-value opt-path"></span>
                 </div>
-                <button id="sw-opt-auto-house" class="switch on" type="button" role="switch" aria-checked="true" data-i18n-aria-label="options.house_auto"><span></span></button>
+                <button id="btn-opt-folder" class="btn sm" type="button" data-i18n="options.folder_change">Cambiar</button>
               </div>
-              <div id="opt-manual-pickers" class="pickers hidden">
-                <div>
-                  <p class="field-label" data-i18n="house.region">Región</p>
-                  <div id="opt-regions" class="seg" role="group" data-i18n-aria-label="house.region"></div>
+
+              <!-- Start with Windows -->
+              <div class="opt-row">
+                <span class="title-sm" data-i18n="options.start_windows">Iniciar con Windows</span>
+                <button id="sw-opt-startup" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="options.start_windows"><span></span></button>
+              </div>
+
+              <!-- Start minimized -->
+              <div class="opt-row">
+                <div class="opt-meta">
+                  <span class="title-sm" data-i18n="general.start_minimized">Iniciar minimizado</span>
+                  <span class="opt-value" data-i18n="general.start_minimized_desc">La app arranca oculta en la bandeja y sincroniza en segundo plano.</span>
                 </div>
-                <div>
-                  <p class="field-label" data-i18n="house.ruleset">Tipo de reino</p>
-                  <div id="opt-rulesets" class="seg" role="group" data-i18n-aria-label="house.ruleset"></div>
+                <button id="sw-opt-start-minimized" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="general.start_minimized"><span></span></button>
+              </div>
+
+              <!-- Notifications (one switch for all) -->
+              <div class="opt-row">
+                <span class="title-sm" data-i18n="options.notifications" data-i18n-title="options.notifications_tip">Notificaciones</span>
+                <button id="sw-opt-notify" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="options.notifications"><span></span></button>
+              </div>
+
+              <!-- Language -->
+              <div class="opt-row">
+                <label class="title-sm" for="sel-opt-lang" data-i18n="options.language">Idioma</label>
+                <select id="sel-opt-lang" class="lang-select"></select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Subastas -->
+          <div id="panel-opt-houses" class="opt-tabpanel hidden" role="tabpanel" aria-labelledby="tab-opt-houses" hidden>
+            <div class="opt-list">
+              <!-- Auction houses (manual region + ruleset list) -->
+              <div class="opt-row stack">
+                <div class="opt-row-head">
+                  <div class="opt-meta">
+                    <span class="title-sm" data-i18n="options.houses">Casas de subastas</span>
+                    <span id="opt-house-value" class="opt-value"></span>
+                  </div>
+                  <button id="btn-opt-add-house" class="btn sm" type="button" data-i18n="options.houses_add">Agregar casa</button>
                 </div>
-                <div>
-                  <p class="field-label" data-i18n="house.faction">Facción</p>
-                  <div id="opt-factions" class="seg" role="group" data-i18n-aria-label="house.faction"></div>
+                <div id="opt-houses-list" class="house-list"></div>
+                <div id="opt-house-add-panel" class="house-add-panel hidden">
+                  <div>
+                    <p class="field-label" data-i18n="house.region">Región</p>
+                    <div id="opt-add-regions" class="seg" role="group" data-i18n-aria-label="house.region"></div>
+                  </div>
+                  <div>
+                    <p class="field-label" data-i18n="house.ruleset">Tipo de reino</p>
+                    <div id="opt-add-rulesets" class="seg" role="group" data-i18n-aria-label="house.ruleset"></div>
+                  </div>
+                  <p id="opt-house-add-error" class="message error hidden"></p>
+                  <div class="house-add-actions">
+                    <button id="btn-opt-house-cancel" class="btn sm ghost" type="button" data-i18n="options.houses_cancel">Cancelar</button>
+                    <button id="btn-opt-house-confirm" class="btn sm primary" type="button" data-i18n="options.houses_confirm_add">Agregar</button>
+                  </div>
                 </div>
+              </div>
+
+              <!-- Share my scans -->
+              <div class="opt-row">
+                <span class="title-sm" data-i18n="options.share_scans" data-i18n-title="first_run.share_tip">Compartir mis escaneos</span>
+                <button id="sw-opt-share" class="switch on" type="button" role="switch" aria-checked="true" data-i18n-aria-label="options.share_scans"><span></span></button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Cuenta -->
+          <div id="panel-opt-account" class="opt-tabpanel hidden" role="tabpanel" aria-labelledby="tab-opt-account" hidden>
+            <div class="opt-list">
+              <!-- Account -->
+              <div class="opt-row">
+                <div class="opt-meta">
+                  <span class="title-sm" data-i18n="options.account">Cuenta</span>
+                  <span id="opt-account-value" class="opt-value"></span>
+                </div>
+                <button id="btn-opt-account" class="btn sm" type="button"></button>
+              </div>
+
+              <!-- I have a key -->
+              <div class="opt-row stack">
+                <div class="opt-row-head">
+                  <button id="btn-opt-key-toggle" class="link" type="button" data-i18n="options.have_key">Tengo una clave</button>
+                </div>
+                <div id="opt-key-box" class="key-box hidden">
+                  <input id="opt-key-input" class="text-input" type="text" autocomplete="off" data-i18n-placeholder="options.key_placeholder" />
+                  <button id="btn-opt-key-activate" class="btn sm primary" type="button" data-i18n="options.key_activate">Activar</button>
+                </div>
+              </div>
+
+              <!-- Copies of my data -->
+              <div class="opt-row stack">
+                <div class="opt-row-head">
+                  <span class="title-sm" data-i18n="options.backups">Copias de mis datos</span>
+                  <button id="btn-opt-backups" class="btn sm" type="button" data-i18n="options.backups_restore">Restaurar</button>
+                </div>
+                <div id="opt-backups-panel" class="backup-list hidden"></div>
               </div>
             </div>
 
-            <!-- 4. Start with Windows -->
-            <div class="opt-row">
-              <span class="title-sm" data-i18n="options.start_windows">Iniciar con Windows</span>
-              <button id="sw-opt-startup" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="options.start_windows"><span></span></button>
-            </div>
-
-            <!-- 5. Notifications (one switch for all) -->
-            <div class="opt-row">
-              <span class="title-sm" data-i18n="options.notifications" data-i18n-title="options.notifications_tip">Notificaciones</span>
-              <button id="sw-opt-notify" class="switch" type="button" role="switch" aria-checked="false" data-i18n-aria-label="options.notifications"><span></span></button>
-            </div>
-
-            <!-- 6. Copies of my data -->
-            <div class="opt-row stack">
-              <div class="opt-row-head">
-                <span class="title-sm" data-i18n="options.backups">Copias de mis datos</span>
-                <button id="btn-opt-backups" class="btn sm" type="button" data-i18n="options.backups_restore">Restaurar</button>
-              </div>
-              <div id="opt-backups-panel" class="backup-list hidden"></div>
+            <div class="opt-footer">
+              <span id="app-version"></span>
             </div>
           </div>
 
           <p id="opt-message" class="message hidden"></p>
-
-          <!-- Below, small: Share my scans, I have a key, language, version -->
-          <div class="opt-footer">
-            <div class="opt-footer-row">
-              <span data-i18n="options.share_scans" data-i18n-title="first_run.share_tip">Compartir mis escaneos</span>
-              <button id="sw-opt-share" class="switch on" type="button" role="switch" aria-checked="true" data-i18n-aria-label="options.share_scans"><span></span></button>
-            </div>
-            <div class="opt-footer-row">
-              <button id="btn-opt-key-toggle" class="link" type="button" data-i18n="options.have_key">Tengo una clave</button>
-              <span id="app-version"></span>
-            </div>
-            <div class="opt-footer-row">
-              <label for="sel-opt-lang" data-i18n="options.language">Idioma</label>
-              <select id="sel-opt-lang" class="lang-select"></select>
-            </div>
-            <div id="opt-key-box" class="key-box hidden">
-              <input id="opt-key-input" class="text-input" type="text" autocomplete="off" data-i18n-placeholder="options.key_placeholder" />
-              <button id="btn-opt-key-activate" class="btn sm primary" type="button" data-i18n="options.key_activate">Activar</button>
-            </div>
-          </div>
         </div>
       </section>
     </div>

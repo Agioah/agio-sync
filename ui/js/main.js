@@ -262,16 +262,19 @@
       });
       return;
     }
-
-    if (settings && !settings.setup_done) {
-      $("panel-first-run").classList.remove("hidden");
-      const signIn = $("btn-fr-signin");
-      signIn.disabled = linkStarting;
-      signIn.textContent = linkStarting ? t("signin.starting") : t("signin.button");
-      const sw = $("sw-fr-share");
-      const on = !!settings.share_price_updates;
-      sw.classList.toggle("on", on);
-      sw.setAttribute("aria-checked", String(on));
+    if (uiMode === "signin-service-error") {
+      showProblem({
+        icon: "clock",
+        title: t("signin.service_error_title"),
+        body: t("signin.service_error_body"),
+        primaryText: t("signin.retry"),
+        onPrimary: startLink,
+        secondaryText: t("signin.cancel"),
+        onSecondary: () => {
+          uiMode = "auto";
+          render();
+        },
+      });
       return;
     }
 
@@ -282,6 +285,18 @@
         primaryText: runtime.update.installing ? t("main.update_installing") : t("main.update_install"),
         onPrimary: handleInstallUpdate,
       });
+      return;
+    }
+
+    if (settings && !settings.setup_done) {
+      $("panel-first-run").classList.remove("hidden");
+      const signIn = $("btn-fr-signin");
+      signIn.disabled = linkStarting;
+      signIn.textContent = linkStarting ? t("signin.starting") : t("signin.button");
+      const sw = $("sw-fr-share");
+      const on = !!settings.share_price_updates;
+      sw.classList.toggle("on", on);
+      sw.setAttribute("aria-checked", String(on));
       return;
     }
 
@@ -313,10 +328,15 @@
         showRuleset: true,
         onPrimary: async () => {
           try {
-            await invoke("set_ruleset", { ruleset: chosenRuleset });
+            await invoke("set_ruleset", {
+              region: detected.region,
+              characterKey: detected.character_key,
+              ruleset: chosenRuleset,
+            });
             await refresh();
           } catch (err) {
             reportError("set_ruleset", err);
+            showMessage($("main-message"), String(err), "error");
           }
         },
       });
@@ -362,6 +382,8 @@
         uiMode = "signin-max-devices";
       } else if (account.link_state === "offline") {
         uiMode = "signin-offline";
+      } else if (account.link_state === "service_error") {
+        uiMode = "signin-service-error";
       }
     }
     render();
@@ -394,12 +416,18 @@
 
   async function handlePickFolder() {
     try {
-      const res = await invoke("pick_addon_folder");
-      if (res && res.status === "chosen") {
+      const res = await invoke("pick_addon_folder", {
+        title: t("problem.choose_folder"),
+      });
+      if (res && res.status === "chosen" && res.path) {
+        const next = { ...settings, output_dir: res.path };
+        await invoke("save_settings", { settings: next });
+        settings = next;
         await refresh();
       }
     } catch (err) {
       reportError("pick_addon_folder", err);
+      showMessage($("main-message"), String(err), "error");
     }
   }
 
@@ -413,7 +441,7 @@
       const list = await invoke("list_backups");
       const first = list && list[0] && list[0].entries && list[0].entries[0];
       if (!first) return;
-      await invoke("restore_backup", { account_id: list[0].account_id, file: first.file });
+      await invoke("restore_backup", { accountId: list[0].account_id, file: first.file });
       await refresh();
     } catch (err) {
       reportError("restore_backup", err);
@@ -439,6 +467,8 @@
     rate_limited: "signin-rate-limited",
     guest_limit: "signin-guest-limit",
     refused: "signin-refused",
+    unauthorized: "signin-refused",
+    service_error: "signin-service-error",
   };
 
   // Every sign-in button starts here: the PC registers as a guest when it has no token, asks for a code and waits for
@@ -481,6 +511,10 @@
             // The Rust side could not reach the Vault for its polls: the same screen as a failed start.
             stopPolling();
             uiMode = "signin-offline";
+            render();
+          } else if (status.state === "service_error") {
+            stopPolling();
+            uiMode = "signin-service-error";
             render();
           } else if (status.state === "idle") {
             // The sign in ended on the Rust side without a result here: this PC was removed on the account page.
@@ -551,16 +585,25 @@
     });
   }
 
+  function openOptions({ animate = true, tab = null } = {}) {
+    showView("options", { animate });
+    if (window.AgioOptions) return window.AgioOptions.open(tab);
+  }
+
+  async function closeOptions() {
+    showView("main");
+    await refresh();
+  }
+
   async function start() {
     bindTitlebar({
-      onOptions: () => {
-        showView("options");
-        if (window.AgioOptions) window.AgioOptions.open();
-      },
-      onBack: async () => {
-        showView("main");
-        await refresh();
-      },
+      onOptions: () => openOptions(),
+      onBack: () => closeOptions(),
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && document.body.dataset.view === "options") {
+        closeOptions();
+      }
     });
     bindEvents();
 
@@ -569,13 +612,13 @@
     await refresh();
 
     if (window.AGIO_INITIAL_VIEW && window.AGIO_INITIAL_VIEW.view === "options") {
-      showView("options", { animate: false });
-      if (window.AgioOptions) await window.AgioOptions.open();
+      await openOptions({ animate: false, tab: window.AGIO_INITIAL_VIEW.tab || "general" });
     } else if (window.AGIO_INITIAL_VIEW && window.AGIO_INITIAL_VIEW.mode) {
       uiMode = window.AGIO_INITIAL_VIEW.mode;
       render();
     }
 
+    listen("options-open", ({ payload }) => openOptions({ tab: payload && payload.tab }));
     listen("language-changed", async ({ payload }) => {
       await setLanguage(payload.code, payload.tag);
       render();

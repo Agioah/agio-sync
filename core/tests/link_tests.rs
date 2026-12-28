@@ -8,12 +8,12 @@ use agio_sync_core::config::SecretToken;
 use agio_sync_core::link::{LinkClient, LinkState, UnlinkOutcome};
 use agio_sync_core::logging::TraceContext;
 use common::{spawn_raw_stub, spawn_stub, Canned};
-use std::net::TcpListener;
 
 const TOKEN: &str = "agd.synthetic-token";
+const MACHINE_ID: &str = "machine-synthetic-1";
 
 fn client(base: String) -> LinkClient {
-    LinkClient::new(base, SecretToken::new(TOKEN).expect("token")).expect("client")
+    LinkClient::new(base, SecretToken::new(TOKEN).expect("token"), MACHINE_ID).expect("client")
 }
 
 fn trace() -> TraceContext {
@@ -37,6 +37,7 @@ fn start_posts_with_the_bearer_token_and_reads_the_code_and_the_poll_interval() 
         seen.header("authorization"),
         Some("Bearer agd.synthetic-token")
     );
+    assert_eq!(seen.header("x-machine-id"), Some(MACHINE_ID));
     let traceparent = seen.header("traceparent").expect("traceparent sent");
     assert!(traceparent.starts_with("00-") && traceparent.ends_with("-01"));
 }
@@ -57,6 +58,7 @@ fn a_pending_code_reads_as_waiting_with_the_access_of_the_device() {
         seen.header("authorization"),
         Some("Bearer agd.synthetic-token")
     );
+    assert_eq!(seen.header("x-machine-id"), Some(MACHINE_ID));
     assert!(seen.header("traceparent").is_some());
 }
 
@@ -128,11 +130,8 @@ fn a_rate_limited_start_keeps_the_code_too() {
 
 #[test]
 fn an_offline_vault_is_a_transport_error_without_the_token() {
-    let closed = TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("addr");
-    let err = client(format!("http://{closed}"))
+    // Port 1 is outside the ephemeral range, so a stub of a parallel test can never take it.
+    let err = client("http://127.0.0.1:1".to_owned())
         .status(&trace())
         .expect_err("offline");
     assert!(matches!(err, ApiError::Transport(_)), "{err:?}");
@@ -153,6 +152,7 @@ fn unlink_posts_with_the_bearer_token_and_accepts_ok() {
         seen.header("authorization"),
         Some("Bearer agd.synthetic-token")
     );
+    assert_eq!(seen.header("x-machine-id"), Some(MACHINE_ID));
     assert!(seen.header("traceparent").is_some());
 }
 
@@ -313,7 +313,7 @@ fn a_new_install_registers_as_a_guest_and_the_link_start_uses_the_token_it_got()
         .expect("registers");
     assert_eq!(registered.token, "agd.registered-token");
     let secret = SecretToken::new(registered.token.clone()).expect("token");
-    let start = LinkClient::new(base, secret)
+    let start = LinkClient::new(base, secret, "machine-1")
         .expect("client")
         .start(&trace())
         .expect("starts");
@@ -327,4 +327,17 @@ fn a_new_install_registers_as_a_guest_and_the_link_start_uses_the_token_it_got()
         start_seen.header("authorization"),
         Some("Bearer agd.registered-token")
     );
+    assert_eq!(start_seen.header("x-machine-id"), Some("machine-1"));
+}
+
+#[test]
+fn link_client_rejects_blank_machine_id() {
+    let err = LinkClient::new(
+        "https://example.test",
+        SecretToken::new(TOKEN).expect("token"),
+        "   ",
+    )
+    .err()
+    .expect("blank machine id must fail");
+    assert!(matches!(err, ApiError::Local(_)), "{err:?}");
 }

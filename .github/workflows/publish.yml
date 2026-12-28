@@ -1,0 +1,90 @@
+name: Publish
+
+# Publishes the prod Agio Sync Windows installer and app/latest.json to Cloudflare R2.
+# A merge into prod starts it, and it waits for the owner's approval in the `production`
+# environment before anything runs. The repository variable PUBLISH_ENABLED is the switch.
+on:
+  push:
+    branches: [prod]
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: Optional release notes shown in the updater prompt
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish Agio Sync
+    if: vars.PUBLISH_ENABLED == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    environment:
+      name: production
+    env:
+      # The tests read the folder names and the fixtures with their exact line endings.
+      GIT_CONFIG_PARAMETERS: "'core.autocrlf=false'"
+    steps:
+      # Full history: `mise run check:history` scans every commit.
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up mise
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+
+      - name: Install dependencies
+        run: mise run install
+
+      - name: Check
+        run: mise run check
+
+      # The only step that sees the signing key and Cloudflare credentials.
+      - name: Publish to Cloudflare R2
+        shell: pwsh
+        env:
+          AGIO_VAULT_URL: ${{ secrets.AGIO_VAULT_URL }}
+          AGIO_SYNC_SIGNING_KEY_CONTENT: ${{ secrets.AGIO_SYNC_SIGNING_KEY_CONTENT }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          RELEASE_NOTES: ${{ inputs.notes || '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:AGIO_VAULT_URL)) {
+            throw 'Missing secret AGIO_VAULT_URL in the production environment.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:AGIO_SYNC_SIGNING_KEY_CONTENT)) {
+            throw 'Missing secret AGIO_SYNC_SIGNING_KEY_CONTENT in the production environment.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:CLOUDFLARE_API_TOKEN)) {
+            throw 'Missing secret CLOUDFLARE_API_TOKEN in the production environment.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:CLOUDFLARE_ACCOUNT_ID)) {
+            throw 'Missing secret CLOUDFLARE_ACCOUNT_ID in the production environment.'
+          }
+          if ([string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+            Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD -ErrorAction SilentlyContinue
+          }
+          $keyPath = Join-Path $env:RUNNER_TEMP 'agio-sync.key'
+          [System.IO.File]::WriteAllText($keyPath, $env:AGIO_SYNC_SIGNING_KEY_CONTENT, [System.Text.UTF8Encoding]::new($false))
+          try {
+            $env:AGIO_SYNC_SIGNING_KEY = $keyPath
+            pwsh -NoProfile -File scripts/publish-release.ps1 -Notes $env:RELEASE_NOTES
+            if ($LASTEXITCODE -ne 0) {
+              throw "publish-release.ps1 exited with code $LASTEXITCODE"
+            }
+          }
+          finally {
+            Remove-Item -LiteralPath $keyPath -Force -ErrorAction SilentlyContinue
+          }

@@ -12,10 +12,10 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 
 pub const MAIN_LABEL: &str = "main";
 /// Default size when nothing is remembered (logical pixels).
-pub const DEFAULT_SIZE: (f64, f64) = (900.0, 640.0);
+pub const DEFAULT_SIZE: (f64, f64) = (460.0, 560.0);
 /// Smallest and largest size the owner can resize to (logical pixels). The window never maximizes.
-pub const MIN_SIZE: (f64, f64) = (760.0, 600.0);
-pub const MAX_SIZE: (f64, f64) = (1280.0, 860.0);
+pub const MIN_SIZE: (f64, f64) = (460.0, 560.0);
+pub const MAX_SIZE: (f64, f64) = (460.0, 560.0);
 /// Event sent to a window that is already open when another entry point asks for the Options view.
 pub const OPTIONS_EVENT: &str = "options-open";
 const STATE_FILE: &str = "window-state.json";
@@ -30,27 +30,38 @@ pub enum View {
 /// The tab the Options view opens on. Unknown or missing values open `general`.
 pub fn tab_from(raw: Option<&str>) -> &'static str {
     match raw.map(str::trim) {
-        Some("window") => "window",
-        Some("auction") => "auction",
-        Some("notifications") => "notifications",
-        Some("backups") => "backups",
+        Some("houses") | Some("auction") => "houses",
+        Some("account") | Some("backups") => "account",
         _ => "general",
     }
 }
 
 /// Shows the main window on the dashboard, creating it when it does not exist. Never blocks.
-pub fn show(app: &AppHandle) {
-    present(app, View::Main);
+pub fn show(app: &AppHandle, origin: &'static str) {
+    present(app, View::Main, origin);
 }
 
 /// Shows the main window on the Options view (tray "Options..."), creating the window when needed. Never blocks.
-pub fn show_options(app: &AppHandle, tab: Option<String>) {
-    present(app, View::Options(tab));
+pub fn show_options(app: &AppHandle, tab: Option<String>, origin: &'static str) {
+    present(app, View::Options(tab), origin);
 }
 
-fn present(app: &AppHandle, view: View) {
+fn present(app: &AppHandle, view: View, origin: &'static str) {
     let logger = app.state::<AppState>().logger.clone();
-    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+    let existing = app.get_webview_window(MAIN_LABEL);
+    let existed = existing.is_some();
+    logger.info(
+        "app",
+        "main_window_present",
+        &TraceContext::new(),
+        0,
+        serde_json::json!({
+            "origin": origin,
+            "existed": existed,
+            "options": matches!(view, View::Options(_)),
+        }),
+    );
+    if let Some(window) = existing {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -62,7 +73,7 @@ fn present(app: &AppHandle, view: View) {
                 "options_requested",
                 &TraceContext::new(),
                 0,
-                serde_json::json!({ "tab": tab, "created": false }),
+                serde_json::json!({ "tab": tab, "created": false, "origin": origin }),
             );
         }
         return;
@@ -81,7 +92,10 @@ fn present(app: &AppHandle, view: View) {
                     "main_window_created",
                     &TraceContext::new(),
                     0,
-                    serde_json::json!({ "options": matches!(view, View::Options(_)) }),
+                    serde_json::json!({
+                        "origin": origin,
+                        "options": matches!(view, View::Options(_)),
+                    }),
                 );
             }
             Err(err) => logger.error(
@@ -89,7 +103,7 @@ fn present(app: &AppHandle, view: View) {
                 "main_window_not_created",
                 &TraceContext::new(),
                 0,
-                serde_json::json!({ "error": err.to_string() }),
+                serde_json::json!({ "origin": origin, "error": err.to_string() }),
             ),
         }
     });
@@ -121,7 +135,7 @@ fn build(app: &AppHandle, view: &View) -> tauri::Result<WebviewWindow> {
         .title(crate::product_name(app))
         .min_inner_size(MIN_SIZE.0, MIN_SIZE.1)
         .max_inner_size(MAX_SIZE.0, MAX_SIZE.1)
-        .resizable(true)
+        .resizable(false)
         .maximizable(false)
         .decorations(false)
         .initialization_script(format!(
@@ -225,12 +239,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tabs_are_the_five_of_the_options_view() {
-        assert_eq!(tab_from(Some("window")), "window");
-        assert_eq!(tab_from(Some("auction")), "auction");
-        assert_eq!(tab_from(Some(" notifications ")), "notifications");
-        assert_eq!(tab_from(Some("backups")), "backups");
+    fn default_and_min_size_match_compact_window() {
+        assert_eq!(DEFAULT_SIZE, (460.0, 560.0));
+        assert_eq!(MIN_SIZE, (460.0, 560.0));
+        assert_eq!(MAX_SIZE, (460.0, 560.0));
+    }
+
+    #[test]
+    fn tabs_are_the_three_of_the_options_view() {
         assert_eq!(tab_from(Some("general")), "general");
+        assert_eq!(tab_from(Some("houses")), "houses");
+        assert_eq!(tab_from(Some("auction")), "houses");
+        assert_eq!(tab_from(Some("account")), "account");
+        assert_eq!(tab_from(Some(" backups ")), "account");
     }
 
     #[test]
