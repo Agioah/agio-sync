@@ -152,5 +152,9 @@
   "options.houses_duplicate": "Questa casa d'aste è già nella lista.",
   "options.tab_general": "Generale",
   "options.tab_houses": "Aste",
-  "options.tab_account": "Account"
+  "options.tab_account": "Account",
+  "options.houses_faction": "La tua fazione",
+  "options.houses_max_reached": "Massimo 4 case d'aste.",
+  "options.houses_status_missing": "Ancora nessun dato",
+  "options.houses_status_failed": "Aggiornamento non riuscito"
 }

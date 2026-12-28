@@ -11,6 +11,7 @@ pub mod layout;
 pub mod link;
 pub mod logging;
 pub mod manifest;
+pub mod realms;
 pub mod scans;
 pub mod sync;
 pub mod writer;

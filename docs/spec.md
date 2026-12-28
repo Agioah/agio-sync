@@ -159,6 +159,8 @@ The build chooses its channel with `AGIO_SYNC_CHANNEL` (`prod`, the default, or 
   - `Agio_Prices\`: `pricebook_active.lua`, `pricebook_status.lua`, `pricebook_extras.lua`;
   - `Agio_History\`: `pricebook_history.lua`;
   - `Agio_Houses\`: `pricebook_houses.lua`.
+  - `Agio_Realms\`: slot files for additional configured realms, written only when `Agio_Realms\Agio_Realms.toc`
+    already exists (the app never creates the `Agio_Realms` folder).
 - **State stays in `Agio`.** The `.etag-state.json`, the per-series `.json` files, the houses cache (`pricebook_houses_<region>_<ruleset>.lua`,
   with its three houses) and the `.houses` cache stay in the `Agio` folder in both layouts. The split layout writes no
   per-series `.lua` copy.
@@ -366,8 +368,34 @@ The Worker refuses data to outdated prod apps after a grace period (the Worker's
   carries the A. Not fixed; recorded only. Workarounds: unpin and pin the app again, refresh the icon cache
   (`ie4uinit.exe -show`), or sign out and back in.
 - **Legacy device path.** Without an activation token the sync pass uses the core's direct API client (`/v1/exports/*`).
-  The Worker does not serve those routes, so this path cannot sync against the Worker.
+  The Worker does not serve those routes, so this path cannot sync against the Worker. The bridge path serves
+  several realms in one pass; the legacy device path is not served by the Worker.
 - **Generic title bar glyph.** See App icon.
+
+## Realms and multi-realm sync
+
+- **Realm list (`settings.realms`).** Settings keep up to 4 realms (`region`, `ruleset`, optional `faction` of
+  `alliance` or `horde`, and `primary`). Exactly one realm is marked primary (the main realm). Editing the list goes
+  through the dedicated `save_realms` command, so saving unrelated options from an older window state cannot revert or
+  empty `settings.realms`.
+- **Silent migration.** Older settings files (for example with `manual_selection` or legacy v1 fields) are migrated into
+  `settings.realms` on read without asking the player.
+- **Current realm rule.** When the last played character's realm is in `settings.realms`, that realm is the current
+  realm; otherwise the main realm is current. The faction follows a fixed fallback order: the detected character's
+  faction (`alliance` or `horde`), then the realm's saved `faction`, then `alliance`.
+- **Single manifest, per-realm cache.** A sync pass reads one manifest per pass inside the same fetch window and writes
+  a local per-realm cache for each configured realm. When a realm is removed from `settings.realms`, its local cache
+  files are deleted.
+- **`Agio_Realms` slots.** Extra configured realms are placed into `Agio_Realms` slots only when
+  `Agio_Realms\Agio_Realms.toc` exists (never creating the folder). When the current realm is not the main realm, the
+  main realm is placed in the first slot; active slots are rewritten and unused slots receive a placeholder.
+- **Swap without network.** When saved characters change in WoW's `SavedVariables`, the app swaps the active addon
+  files and `Agio_Realms` slots from the local per-realm cache without hitting the network.
+- **Wrong-faction protection.** When swapping to a character of the other faction on the same realm and its active
+  pricebook is not cached yet, Agio Sync writes the empty active stub (`EMPTY_ACTIVE_STUB`) so the addon never shows the
+  other faction's prices as the character's own and falls back to `pricebook_houses.lua` (which has all allowed houses).
+- **Bridge vs legacy path.** Multi-realm sync runs through the bridge path, which serves several realms; the legacy
+  device path (`/v1/exports/*`) is not served by the Worker.
 
 ## Release process
 

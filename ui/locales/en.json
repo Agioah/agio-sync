@@ -152,5 +152,9 @@
   "options.houses_duplicate": "That auction house is already in the list.",
   "options.tab_general": "General",
   "options.tab_houses": "Auctions",
-  "options.tab_account": "Account"
+  "options.tab_account": "Account",
+  "options.houses_faction": "Your faction",
+  "options.houses_max_reached": "Maximum of 4 auction houses.",
+  "options.houses_status_missing": "No data yet",
+  "options.houses_status_failed": "Update failed"
 }

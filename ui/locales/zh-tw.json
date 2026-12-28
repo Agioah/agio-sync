@@ -152,5 +152,9 @@
   "options.houses_duplicate": "此拍賣場已在清單中。",
   "options.tab_general": "一般",
   "options.tab_houses": "拍賣場",
-  "options.tab_account": "帳號"
+  "options.tab_account": "帳號",
+  "options.houses_faction": "你的陣營",
+  "options.houses_max_reached": "最多 4 個拍賣場。",
+  "options.houses_status_missing": "尚無資料",
+  "options.houses_status_failed": "更新失敗"
 }

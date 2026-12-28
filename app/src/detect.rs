@@ -48,12 +48,19 @@ pub fn parse_faction(raw: &str) -> Option<&'static str> {
     FACTIONS.iter().copied().find(|faction| *faction == folded)
 }
 
+/// Maps the saved ruleset value to one of [`RULESETS`]. Anything else is not detected.
+pub fn parse_ruleset(raw: &str) -> Option<&'static str> {
+    let folded = raw.trim().to_ascii_lowercase();
+    RULESETS.iter().copied().find(|ruleset| *ruleset == folded)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CharRecord {
     /// The saved key, `Name@realm`. The realm is kept for matching the remembered ruleset; it is never shown.
     pub key: String,
     pub name: String,
     pub faction: Option<&'static str>,
+    pub ruleset: Option<&'static str>,
     pub seen: i64,
 }
 
@@ -83,6 +90,10 @@ pub fn characters_from_saved(src: &str) -> Result<Vec<CharRecord>, LuaError> {
             .get("faction")
             .and_then(LuaValue::as_str)
             .and_then(parse_faction);
+        let ruleset = record
+            .get("ruleset")
+            .and_then(LuaValue::as_str)
+            .and_then(parse_ruleset);
         let seen = record
             .get("seen")
             .and_then(LuaValue::as_number)
@@ -91,6 +102,7 @@ pub fn characters_from_saved(src: &str) -> Result<Vec<CharRecord>, LuaError> {
             key: key.clone(),
             name,
             faction,
+            ruleset,
             seen,
         });
     }
@@ -219,6 +231,7 @@ pub fn effective_addon_dir(saved: &str) -> Option<PathBuf> {
 pub struct Detection {
     pub region: Option<&'static str>,
     pub character: Option<CharRecord>,
+    pub all_characters: Vec<CharRecord>,
     pub accounts_read: usize,
     /// Opaque ids (see [`opaque_account_id`]) of the accounts whose file could not be parsed.
     pub failed_accounts: Vec<String>,
@@ -251,6 +264,7 @@ pub fn scan_forever(forever_dir: &Path) -> Detection {
         }
     }
     detection.character = latest_character(&records).cloned();
+    detection.all_characters = records;
     detection
 }
 
@@ -326,6 +340,7 @@ mod tests {
             key: key.to_owned(),
             name: key.to_owned(),
             faction: Some("horde"),
+            ruleset: None,
             seen: 5,
         };
         let records = vec![rec("A@r"), rec("B@r")];
@@ -417,6 +432,40 @@ mod tests {
         let root = std::env::temp_dir().join("agio-test-detect-empty-no-such");
         let detection = scan_forever(&root);
         assert_eq!(detection, Detection::default());
+    }
+
+    #[test]
+    fn character_records_accept_optional_ruleset_and_old_addon_records_without_it() {
+        let src = r#"
+AgioDB = {
+    ["accountCharacters"] = {
+        ["OldChar@realm"] = {
+            ["faction"] = "Horde",
+            ["seen"] = 100,
+        },
+        ["NewChar@realm"] = {
+            ["faction"] = "Alliance",
+            ["ruleset"] = " PvP ",
+            ["seen"] = 200,
+        },
+        ["BadRuleset@realm"] = {
+            ["faction"] = "Alliance",
+            ["ruleset"] = "custom",
+            ["seen"] = 150,
+        },
+    },
+}
+"#;
+        let records = characters_from_saved(src).expect("parses");
+        let old = records.iter().find(|r| r.name == "OldChar").expect("old");
+        assert_eq!(old.ruleset, None);
+        let new_rec = records.iter().find(|r| r.name == "NewChar").expect("new");
+        assert_eq!(new_rec.ruleset, Some("pvp"));
+        let bad = records
+            .iter()
+            .find(|r| r.name == "BadRuleset")
+            .expect("bad");
+        assert_eq!(bad.ruleset, None);
     }
 }
 

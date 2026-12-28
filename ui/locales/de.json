@@ -152,5 +152,9 @@
   "options.houses_duplicate": "Dieses Auktionshaus ist bereits in der Liste.",
   "options.tab_general": "Allgemein",
   "options.tab_houses": "Auktionen",
-  "options.tab_account": "Konto"
+  "options.tab_account": "Konto",
+  "options.houses_faction": "Deine Fraktion",
+  "options.houses_max_reached": "Maximal 4 Auktionshäuser.",
+  "options.houses_status_missing": "Noch keine Daten",
+  "options.houses_status_failed": "Aktualisierung fehlgeschlagen"
 }

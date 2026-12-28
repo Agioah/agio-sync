@@ -152,5 +152,9 @@
   "options.houses_duplicate": "Cet hôtel des ventes est déjà dans la liste.",
   "options.tab_general": "Général",
   "options.tab_houses": "Enchères",
-  "options.tab_account": "Compte"
+  "options.tab_account": "Compte",
+  "options.houses_faction": "Ta faction",
+  "options.houses_max_reached": "Maximum de 4 hôtels des ventes.",
+  "options.houses_status_missing": "Pas encore de données",
+  "options.houses_status_failed": "Échec de la mise à jour"
 }

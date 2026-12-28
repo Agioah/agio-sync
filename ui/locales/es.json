@@ -152,5 +152,9 @@
   "options.houses_duplicate": "Esa casa de subastas ya está en la lista.",
   "options.tab_general": "General",
   "options.tab_houses": "Subastas",
-  "options.tab_account": "Cuenta"
+  "options.tab_account": "Cuenta",
+  "options.houses_faction": "Tu facción",
+  "options.houses_max_reached": "Máximo 4 casas de subastas.",
+  "options.houses_status_missing": "Sin datos todavía",
+  "options.houses_status_failed": "Error al actualizar"
 }
