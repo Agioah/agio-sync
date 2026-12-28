@@ -4,8 +4,14 @@ use crate::history_bundle::history_bundle_file_name;
 use crate::http::{self, MAX_DATA_BYTES, MAX_JSON_BYTES, MAX_MANIFEST_BYTES};
 use crate::layout::{AddonFile, OutputLayout};
 use crate::logging::{Logger, TraceContext};
+use crate::realms::{
+    place_realm_from_cache, prune_realm_caches, realm_active_cache_path, realm_cache_dir,
+    realm_houses_cache_path, MultiRealmSyncReport, RealmPlacementReport, RealmSpec,
+    RealmSyncResult, RealmSyncStatus,
+};
 use crate::writer::{
-    atomic_write, houses_file_name, houses_left_out, houses_text_without, load_etag_state,
+    active_file_has_data, atomic_write, houses_file_has_data, houses_file_name, houses_left_out,
+    houses_text_without, load_etag_state, rerender_houses_from_cache, rerender_series_lua,
     write_etag_state, ADDON_LUA_FORMAT, HOUSES_FILENAME, HOUSE_FACTIONS,
 };
 use reqwest::blocking::{Client, RequestBuilder};
@@ -499,6 +505,429 @@ impl BridgeClient {
         Ok(report)
     }
 
+    /// Multi-realm bridge pass using an already fetched manifest: caches per-realm files under `cache_root`,
+    /// prunes removed realms, places the current realm and `Agio_Realms` slots into `output_dir`, and cleans legacy copies.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_realms_from_manifest_traced(
+        &self,
+        token: &str,
+        machine_id: &str,
+        output_dir: &Path,
+        cache_root: &Path,
+        realms: &[RealmSpec],
+        current: (&str, &str),
+        current_faction: &str,
+        houses: HouseChoice,
+        manifest: &ManifestOut,
+        trace: &TraceContext,
+    ) -> Result<MultiRealmSyncReport, ApiError> {
+        if let Err(mismatch) =
+            crate::manifest::check_addon_compat(output_dir, ADDON_LUA_FORMAT, true)
+        {
+            self.logger.error(
+                "bridge",
+                "addon_version_mismatch",
+                trace,
+                0,
+                json!({
+                    "addon_version": mismatch.addon_version(),
+                    "sync_version": env!("CARGO_PKG_VERSION"),
+                    "target_format": ADDON_LUA_FORMAT,
+                    "reason": mismatch.reason(),
+                    "detail": mismatch.to_string(),
+                }),
+            );
+            return Err(ApiError::AddonMismatch(mismatch.to_string()));
+        }
+
+        // Every manifest name is validated before creating directories or writing any file.
+        if let Some(bad) = manifest
+            .files
+            .iter()
+            .find(|entry| !is_safe_file_name(&entry.name))
+        {
+            return Err(ApiError::InvalidResponse(format!(
+                "unsafe file name in manifest: {}",
+                bad.name
+            )));
+        }
+
+        fs::create_dir_all(output_dir)
+            .map_err(|err| ApiError::InvalidResponse(format!("create output_dir: {err}")))?;
+        fs::create_dir_all(cache_root)
+            .map_err(|err| ApiError::InvalidResponse(format!("create cache_root: {err}")))?;
+
+        let layout = OutputLayout::detect_logged(output_dir, &self.logger, trace);
+        let stale_from = self.stale_addon_format(output_dir, trace);
+
+        let extras_changed = match self.sync_extras_file(
+            token,
+            machine_id,
+            &layout,
+            manifest,
+            stale_from.is_some(),
+            trace,
+        ) {
+            Ok(changed) => changed,
+            Err(err) if is_pass_level_error(&err) => {
+                self.finalize_realms_placement(
+                    output_dir,
+                    cache_root,
+                    realms,
+                    current,
+                    current_faction,
+                    houses,
+                    &layout,
+                    trace,
+                );
+                return Err(err);
+            }
+            Err(err) => {
+                self.logger.warn(
+                    "bridge",
+                    "extras_sync_failed",
+                    trace,
+                    0,
+                    json!({ "error": err.to_string() }),
+                );
+                false
+            }
+        };
+
+        let mut results = Vec::with_capacity(realms.len());
+        let mut current_houses_changed = false;
+        for realm in realms {
+            let started = Instant::now();
+            let houses_name = houses_file_name(&realm.region, &realm.ruleset);
+            let houses_entry = manifest
+                .files
+                .iter()
+                .find(|entry| entry.name == houses_name);
+            let factions = effective_factions(realm);
+            let faction_entries: Vec<(&str, Option<&ManifestFile>)> = factions
+                .iter()
+                .map(|&faction| {
+                    let scope: Vec<&ManifestFile> = manifest
+                        .files
+                        .iter()
+                        .filter(|entry| {
+                            entry.name != EXTRAS_NAME
+                                && matches_target(
+                                    &entry.name,
+                                    &realm.region,
+                                    &realm.ruleset,
+                                    faction,
+                                )
+                        })
+                        .collect();
+                    (faction, primary_candidate(&scope))
+                })
+                .collect();
+
+            if houses_entry.is_none() && faction_entries.iter().all(|(_, entry)| entry.is_none()) {
+                results.push(RealmSyncResult {
+                    region: realm.region.clone(),
+                    ruleset: realm.ruleset.clone(),
+                    status: RealmSyncStatus::Missing,
+                    changed: false,
+                    bytes: 0,
+                    duration_ms: elapsed_ms(started),
+                    error: None,
+                });
+                continue;
+            }
+
+            match self.sync_one_realm_to_cache(
+                token,
+                machine_id,
+                cache_root,
+                realm,
+                houses_entry,
+                &faction_entries,
+                stale_from.is_some(),
+                trace,
+            ) {
+                Ok(sync) => {
+                    if (realm.region.as_str(), realm.ruleset.as_str()) == current {
+                        current_houses_changed |= sync.houses_changed;
+                    }
+                    let duration_ms = elapsed_ms(started);
+                    self.logger.info(
+                        "bridge",
+                        "realm_sync_done",
+                        trace,
+                        duration_ms,
+                        json!({
+                            "region": realm.region,
+                            "ruleset": realm.ruleset,
+                            "changed": sync.changed,
+                            "bytes": sync.bytes,
+                            "duration_ms": duration_ms,
+                        }),
+                    );
+                    results.push(RealmSyncResult {
+                        region: realm.region.clone(),
+                        ruleset: realm.ruleset.clone(),
+                        status: RealmSyncStatus::Ok,
+                        changed: sync.changed,
+                        bytes: sync.bytes,
+                        duration_ms,
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    let duration_ms = elapsed_ms(started);
+                    let error_text = err.to_string();
+                    self.logger.error(
+                        "bridge",
+                        "realm_sync_failed",
+                        trace,
+                        duration_ms,
+                        json!({
+                            "region": realm.region,
+                            "ruleset": realm.ruleset,
+                            "error": error_text,
+                        }),
+                    );
+                    if is_pass_level_error(&err) {
+                        self.finalize_realms_placement(
+                            output_dir,
+                            cache_root,
+                            realms,
+                            current,
+                            current_faction,
+                            houses,
+                            &layout,
+                            trace,
+                        );
+                        return Err(err);
+                    }
+                    results.push(RealmSyncResult {
+                        region: realm.region.clone(),
+                        ruleset: realm.ruleset.clone(),
+                        status: RealmSyncStatus::Failed,
+                        changed: false,
+                        bytes: 0,
+                        duration_ms,
+                        error: Some(error_text),
+                    });
+                }
+            }
+        }
+
+        let prev_addon_houses = fs::read(layout.path(AddonFile::Houses)).ok();
+        let placement = self.finalize_realms_placement(
+            output_dir,
+            cache_root,
+            realms,
+            current,
+            current_faction,
+            houses,
+            &layout,
+            trace,
+        );
+
+        if let Some(from) = stale_from {
+            if placement.current_ok {
+                let mut refreshed = Vec::new();
+                if placement.any_written {
+                    if layout.path(AddonFile::Houses).is_file() {
+                        refreshed.push(HOUSES_FILENAME);
+                    }
+                    if layout.path(AddonFile::Active).is_file() {
+                        refreshed.push(AddonFile::Active.file_name());
+                    }
+                }
+                self.store_addon_format(output_dir, from, &refreshed, trace);
+            }
+        }
+
+        let current_houses = fs::read(realm_houses_cache_path(cache_root, current.0, current.1))
+            .ok()
+            .map(|cached| {
+                let addon_rewritten = placement.current_ok
+                    && fs::read(layout.path(AddonFile::Houses)).ok() != prev_addon_houses;
+                HousesSyncReport {
+                    changed: current_houses_changed || addon_rewritten,
+                    bytes: cached.len(),
+                    houses: houses_in_file(&cached),
+                }
+            });
+
+        let total_changed =
+            results.iter().filter(|result| result.changed).count() + usize::from(extras_changed);
+
+        Ok(MultiRealmSyncReport {
+            results,
+            app: manifest.app.clone(),
+            total_changed,
+            placement,
+            current_houses,
+        })
+    }
+
+    fn sync_extras_file(
+        &self,
+        token: &str,
+        machine_id: &str,
+        layout: &OutputLayout,
+        manifest: &ManifestOut,
+        force_refresh: bool,
+        trace: &TraceContext,
+    ) -> Result<bool, ApiError> {
+        let Some(entry) = manifest
+            .files
+            .iter()
+            .find(|entry| entry.name == EXTRAS_NAME)
+        else {
+            return Ok(false);
+        };
+        let target = layout.path(AddonFile::Extras);
+        let needs_download = force_refresh
+            || match fs::read(&target) {
+                Ok(existing) => sha256_hex(&existing) != entry.sha256,
+                Err(_) => true,
+            };
+        if !needs_download {
+            return Ok(false);
+        }
+        let span = trace.child_span();
+        let bytes = self.download_file_traced(token, machine_id, &entry.name, &span)?;
+        verify_sha(&self.logger, &span, &bytes, &entry.sha256, &entry.name)?;
+        write_atomic(&self.logger, &span, &target, &bytes, &entry.name)?;
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finalize_realms_placement(
+        &self,
+        output_dir: &Path,
+        cache_root: &Path,
+        realms: &[RealmSpec],
+        current: (&str, &str),
+        current_faction: &str,
+        houses: HouseChoice,
+        layout: &OutputLayout,
+        trace: &TraceContext,
+    ) -> RealmPlacementReport {
+        let keep: Vec<(&str, &str)> = realms
+            .iter()
+            .map(|realm| (realm.region.as_str(), realm.ruleset.as_str()))
+            .collect();
+        prune_realm_caches(cache_root, &keep, &self.logger, trace);
+
+        let placement = place_realm_from_cache(
+            output_dir,
+            cache_root,
+            realms,
+            current,
+            current_faction,
+            houses,
+            &self.logger,
+            trace,
+        );
+        layout.remove_legacy_copies(&self.logger, trace);
+        placement
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sync_one_realm_to_cache(
+        &self,
+        token: &str,
+        machine_id: &str,
+        cache_root: &Path,
+        realm: &RealmSpec,
+        houses_entry: Option<&ManifestFile>,
+        faction_entries: &[(&str, Option<&ManifestFile>)],
+        force_refresh: bool,
+        trace: &TraceContext,
+    ) -> Result<RealmCacheSync, ApiError> {
+        let dir = realm_cache_dir(cache_root, &realm.region, &realm.ruleset);
+        let houses_cache = realm_houses_cache_path(cache_root, &realm.region, &realm.ruleset);
+        let mut changed = false;
+        let mut houses_changed = false;
+        let mut total_bytes = 0usize;
+
+        let houses_plan = self.prepare_cached_download(
+            token,
+            machine_id,
+            houses_entry,
+            &houses_cache,
+            force_refresh,
+            trace,
+        )?;
+        total_bytes += houses_plan.bytes;
+        if let Some((entry, bytes)) = houses_plan.downloaded {
+            fs::create_dir_all(&dir)
+                .map_err(|err| ApiError::InvalidResponse(format!("create realm cache: {err}")))?;
+            write_atomic(&self.logger, trace, &houses_cache, &bytes, &entry.name)?;
+            changed = true;
+            houses_changed = true;
+        }
+
+        for &(faction, primary_entry) in faction_entries {
+            let active_cache =
+                realm_active_cache_path(cache_root, &realm.region, &realm.ruleset, faction);
+            let active_plan = self.prepare_cached_download(
+                token,
+                machine_id,
+                primary_entry,
+                &active_cache,
+                force_refresh,
+                trace,
+            )?;
+            total_bytes += active_plan.bytes;
+            if let Some((entry, bytes)) = active_plan.downloaded {
+                fs::create_dir_all(&dir).map_err(|err| {
+                    ApiError::InvalidResponse(format!("create realm cache: {err}"))
+                })?;
+                write_atomic(&self.logger, trace, &active_cache, &bytes, &entry.name)?;
+                changed = true;
+            }
+        }
+
+        Ok(RealmCacheSync {
+            changed,
+            houses_changed,
+            bytes: total_bytes,
+        })
+    }
+
+    fn prepare_cached_download<'a>(
+        &self,
+        token: &str,
+        machine_id: &str,
+        entry: Option<&'a ManifestFile>,
+        cache_path: &Path,
+        force_refresh: bool,
+        trace: &TraceContext,
+    ) -> Result<CachedDownload<'a>, ApiError> {
+        let Some(entry) = entry else {
+            return Ok(CachedDownload {
+                downloaded: None,
+                bytes: 0,
+            });
+        };
+        if !force_refresh {
+            if let Ok(existing) = fs::read(cache_path) {
+                if sha256_hex(&existing) == entry.sha256 {
+                    return Ok(CachedDownload {
+                        downloaded: None,
+                        bytes: existing.len(),
+                    });
+                }
+            }
+        }
+        let span = trace.child_span();
+        let bytes = self.download_file_traced(token, machine_id, &entry.name, &span)?;
+        verify_sha(&self.logger, &span, &bytes, &entry.sha256, &entry.name)?;
+        let len = bytes.len();
+        Ok(CachedDownload {
+            downloaded: Some((entry, bytes)),
+            bytes: len,
+        })
+    }
+
     /// The stored addon format when it is not the current one, `None` when it is. `Some(0)` when the state file cannot be
     /// read: the format is then unknown, and the failure is logged.
     fn stale_addon_format(&self, output_dir: &Path, trace: &TraceContext) -> Option<u32> {
@@ -743,6 +1172,39 @@ impl BridgeClient {
         );
         Err(map_http_error_with(status, &body, retry_after))
     }
+}
+
+struct CachedDownload<'a> {
+    downloaded: Option<(&'a ManifestFile, Vec<u8>)>,
+    bytes: usize,
+}
+
+struct RealmCacheSync {
+    changed: bool,
+    houses_changed: bool,
+    bytes: usize,
+}
+
+fn is_pass_level_error(err: &ApiError) -> bool {
+    matches!(
+        err,
+        ApiError::GuestLimit { .. } | ApiError::UpdateRequired { .. } | ApiError::AddonMismatch(_)
+    ) || err.is_device_revoked()
+        || err.status_code() == Some(401)
+}
+
+fn effective_factions(realm: &RealmSpec) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for faction in &realm.factions {
+        let trimmed = faction.as_str();
+        if !trimmed.is_empty() && !out.contains(&trimmed) {
+            out.push(trimmed);
+        }
+    }
+    if out.is_empty() && !realm.faction.is_empty() {
+        out.push(realm.faction.as_str());
+    }
+    out
 }
 
 /// What one bridge pass wrote: the pricebook files that changed, and the houses file of the scope when the manifest has one.
@@ -1232,4 +1694,165 @@ mod guest_access_tests {
         assert!(json.get("activation_key").is_none());
         assert_eq!(json["machine_id"], "synthetic-machine");
     }
+
+    #[test]
+    fn ensure_local_addon_files_restores_stubbed_active_and_houses_from_local_cache() {
+        let root =
+            std::env::temp_dir().join(format!("agio-bridge-local-repair-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let addons = root.join("Interface").join("AddOns");
+        let agio_dir = addons.join("Agio");
+        let prices_dir = addons.join(crate::layout::PRICES_FOLDER);
+        let houses_dir = addons.join(crate::layout::HOUSES_FOLDER);
+        fs::create_dir_all(&agio_dir).expect("agio");
+        fs::create_dir_all(&prices_dir).expect("prices");
+        fs::create_dir_all(&houses_dir).expect("houses");
+        fs::write(prices_dir.join(crate::layout::PRICES_TOC), "").expect("toc");
+
+        // Empty CurseForge-style stubs in split folders.
+        fs::write(
+            prices_dir.join("pricebook_active.lua"),
+            "-- Placeholder\nlocal _, ns = ...\nns.PricebookData = { items = { data = {} } }\n",
+        )
+        .expect("stub active");
+        fs::write(
+            houses_dir.join("pricebook_houses.lua"),
+            "-- Placeholder\nlocal _, ns = ...\nns.PricebookHouses = {}\n",
+        )
+        .expect("stub houses");
+
+        // Cached per-series Lua and whole houses file in Agio/.
+        let real_active = "-- Generated by agio-sync.\nlocal _, ns = ...\nlocal book = {\n  schema = \"agio_vault.pricebook\",\n  series = {\n    region = \"us\",\n    ruleset = \"normal\",\n    faction = \"horde\",\n    external_key = \"blizzard:2:114\",\n  },\n  items = {\n    data = {\n      [2589] = \"100\",\n    },\n  },\n}\nns.PricebookData = book\n";
+        fs::write(
+            agio_dir.join("pricebook_us_normal_horde_blizzard_2_114.lua"),
+            real_active,
+        )
+        .expect("cached series");
+        let real_houses = "-- Generated\nlocal _, ns = ...\nlocal book = {\n  schema = \"agio_vault.pricebook_houses\",\n  schema_version = 1,\n  region = \"us\",\n  ruleset = \"normal\",\n  houses = {\n    alliance = {\n      data = { [2589] = \"90\" },\n    },\n    horde = {\n      data = { [2589] = \"100\" },\n    },\n  },\n}\nns.PricebookHouses = book\n";
+        fs::write(agio_dir.join("pricebook_houses_us_normal.lua"), real_houses)
+            .expect("cached houses");
+
+        let ok = ensure_local_addon_files(
+            &agio_dir,
+            "us",
+            "normal",
+            "horde",
+            HouseChoice::default(),
+            &Logger::with_writer(Box::new(std::io::sink())),
+            &TraceContext::new(),
+        );
+        assert!(ok, "active pricebook was repaired from local cache");
+        assert!(active_file_has_data(
+            &prices_dir.join("pricebook_active.lua")
+        ));
+        assert!(houses_file_has_data(
+            &houses_dir.join("pricebook_houses.lua")
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+/// Ensures the addon-facing price files contain real data (not missing or empty addon package stubs) using any cached
+/// files already on disk. Called even when a guest pass waits on `Turn::Waiting` so an addon update that overwrote
+/// files with stubs is repaired locally when possible, and returns whether the active file now has data.
+#[allow(clippy::too_many_arguments)]
+pub fn ensure_local_addon_files(
+    output_dir: &Path,
+    region: &str,
+    ruleset: &str,
+    faction: &str,
+    houses: HouseChoice,
+    logger: &Logger,
+    trace: &TraceContext,
+) -> bool {
+    let layout = OutputLayout::detect(output_dir);
+    let active_path = layout.path(AddonFile::Active);
+    if !active_file_has_data(&active_path) {
+        restore_active_from_local(&layout, region, ruleset, faction, logger, trace);
+    }
+    let houses_path = layout.path(AddonFile::Houses);
+    if !houses_file_has_data(&houses_path) {
+        restore_houses_from_local(&layout, region, ruleset, faction, houses, logger, trace);
+    }
+    layout.remove_legacy_copies(logger, trace);
+    active_file_has_data(&active_path)
+}
+
+fn restore_active_from_local(
+    layout: &OutputLayout,
+    region: &str,
+    ruleset: &str,
+    faction: &str,
+    logger: &Logger,
+    trace: &TraceContext,
+) {
+    if faction.is_empty() {
+        return;
+    }
+    let prefix = format!(
+        "pricebook_{}_{}_{}_",
+        crate::writer::safe_key(region),
+        crate::writer::safe_key(ruleset),
+        crate::writer::safe_key(faction)
+    );
+    let Ok(entries) = fs::read_dir(layout.root()) else {
+        return;
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .filter(|name| name.starts_with(&prefix))
+        .collect();
+    names.sort();
+    for name in &names {
+        if let Some(stem) = name.strip_suffix(".json") {
+            if let Ok(Some(_)) = rerender_series_lua(layout, stem, logger, trace) {
+                if active_file_has_data(&layout.path(AddonFile::Active)) {
+                    return;
+                }
+            }
+        }
+    }
+    for name in &names {
+        if name.ends_with(".lua") {
+            let candidate = layout.root().join(name);
+            if active_file_has_data(&candidate) {
+                if let Ok(bytes) = fs::read(&candidate) {
+                    let _ = atomic_write(&layout.path(AddonFile::Active), &bytes, logger, trace);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn restore_houses_from_local(
+    layout: &OutputLayout,
+    region: &str,
+    ruleset: &str,
+    faction: &str,
+    houses: HouseChoice,
+    logger: &Logger,
+    trace: &TraceContext,
+) {
+    let active_faction = (!faction.is_empty()).then_some(faction);
+    let whole_path = layout.root().join(houses_file_name(region, ruleset));
+    if houses_file_has_data(&whole_path) {
+        if let Ok(whole) = fs::read(&whole_path) {
+            let left_out = houses_left_out(layout, active_faction, houses);
+            let shown =
+                houses_text_without(&String::from_utf8_lossy(&whole), &left_out).into_bytes();
+            let _ = atomic_write(&layout.path(AddonFile::Houses), &shown, logger, trace);
+            return;
+        }
+    }
+    let _ = rerender_houses_from_cache(
+        layout,
+        region,
+        ruleset,
+        active_faction,
+        houses,
+        logger,
+        trace,
+    );
 }

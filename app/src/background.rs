@@ -1,15 +1,21 @@
 //! Sync passes: the manual "Sync now" and the 30-minute auto-sync runner. Both go through [`run_pass`], which
 //! reads the state of the auction house, takes a device token, runs `agio-sync-core`, and records the result.
 
-use crate::commands::current_state;
+use crate::commands::{scan_current_state, RealmSyncStatusDto};
+use crate::detect::Detection;
 use crate::guest::{self, GuestState, GuestView};
+use crate::settings::AppSettings;
+use crate::state::{resolve_current_realm, resolve_realm_faction};
 use crate::AppState;
 use agio_sync_core::api::{ApiError, PricebookClient};
-use agio_sync_core::bridge::{BridgeSyncReport, HousesSyncReport};
+use agio_sync_core::bridge::{
+    ensure_local_addon_files, BridgeClient, BridgeSyncReport, HousesSyncReport, ManifestOut,
+};
 use agio_sync_core::config::{ScheduleMode, SecretToken, SyncTarget};
 use agio_sync_core::download_choice::HouseChoice;
 use agio_sync_core::layout::{AddonFile, OutputLayout};
 use agio_sync_core::logging::{Logger, TraceContext};
+use agio_sync_core::realms::{MultiRealmSyncReport, RealmSpec, RealmSyncStatus};
 use agio_sync_core::sync::{sync_pass_scheduled, PassCounts, StopSignal, SyncError};
 use agio_sync_core::writer::{
     ensure_extras_stub, latest_sync_unix, write_client_status, ClientStatus,
@@ -22,7 +28,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::MutexGuard;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(30 * 60);
 pub const AUTO_SYNC_MINUTES: u64 = 30;
@@ -120,13 +126,26 @@ impl PassReport {
         }
     }
 
-    /// The `last_result` of `pricebook_status.lua`: `ok` (new data), `not_modified`, or `error`.
+    /// The `last_result` of `pricebook_status.lua`: `ok` (new data), `not_modified`, `waiting`, `setup_pending`, or
+    /// `error`.
     pub fn last_result(&self) -> &'static str {
-        match (self.ok, self.synced > 0) {
-            (false, _) => "error",
-            (true, true) => "ok",
-            (true, false) => "not_modified",
+        if !self.ok {
+            "error"
+        } else if self.setup_pending.is_some() {
+            "setup_pending"
+        } else if self.fetch_wait_until.is_some() {
+            "waiting"
+        } else if self.synced > 0 {
+            "ok"
+        } else {
+            "not_modified"
         }
+    }
+
+    /// True when the pass actually performed a remote check against the Vault (not skipped for `waiting` or
+    /// `setup_pending`).
+    pub fn had_remote_check(&self) -> bool {
+        self.setup_pending.is_none() && self.fetch_wait_until.is_none()
     }
 }
 
@@ -150,8 +169,82 @@ pub struct Runtime {
     pub last_out_dir: Option<PathBuf>,
     /// Unix seconds of the last bridge pass that wrote new content (0 until one did).
     pub bridge_last_sync_unix: i64,
+    /// Unix seconds and UTC timestamp of the last bridge pass that actually contacted the Vault.
+    pub bridge_last_check_unix: i64,
+    pub bridge_last_check_utc: String,
     /// What the Vault said about this PC's guest access, when it is a guest. `None` for an activation key.
     pub guest: Option<GuestState>,
+    /// Per-realm outcomes of the last multi-realm sync pass.
+    pub realm_statuses: Vec<RealmSyncStatusDto>,
+    /// Last active `(region, ruleset, faction)` placed into the addon folder.
+    pub last_current_realm: Option<(String, String, String)>,
+}
+
+/// Folder holding cached per-realm bridge downloads (`<local_data>/realm-cache`).
+pub fn realm_cache_root(app: &AppHandle) -> Option<PathBuf> {
+    crate::paths::local_dir(app)
+        .ok()
+        .map(|d| d.join("realm-cache"))
+}
+
+/// Resolves each configured realm's target faction and all cached factions from detection and saved defaults.
+pub fn build_realm_specs(settings: &AppSettings, detection: &Detection) -> Vec<RealmSpec> {
+    let characters: &[crate::detect::CharRecord] = if detection.all_characters.is_empty() {
+        detection.character.as_slice()
+    } else {
+        &detection.all_characters
+    };
+    settings
+        .realms
+        .iter()
+        .map(|realm| {
+            let (faction, _) = resolve_realm_faction(realm, settings, detection);
+            let mut factions = std::collections::BTreeSet::new();
+            if let Some(reg) = detection
+                .region
+                .filter(|reg| reg.eq_ignore_ascii_case(&realm.region))
+            {
+                let target_ruleset = crate::detect::parse_ruleset(&realm.ruleset);
+                for ch in characters {
+                    let ch_ruleset = ch.ruleset.or_else(|| {
+                        settings
+                            .remembered_rulesets
+                            .get(&crate::state::remembered_key(reg, &ch.key))
+                            .and_then(|raw| crate::detect::parse_ruleset(raw))
+                    });
+                    if target_ruleset.is_some() && ch_ruleset == target_ruleset {
+                        if let Some(f) = ch
+                            .faction
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| crate::settings::SAVED_FACTIONS.contains(&s.as_str()))
+                        {
+                            factions.insert(f);
+                        }
+                    }
+                }
+            }
+            if let Some(f) = realm
+                .faction
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| crate::settings::SAVED_FACTIONS.contains(&s.as_str()))
+            {
+                factions.insert(f);
+            }
+            let factions = if factions.is_empty() {
+                vec![faction.clone()]
+            } else {
+                factions.into_iter().collect()
+            };
+            RealmSpec {
+                region: realm.region.clone(),
+                ruleset: realm.ruleset.clone(),
+                faction,
+                factions,
+                primary: realm.primary,
+            }
+        })
+        .collect()
 }
 
 /// Sets the guest state of this PC (`None` for an activation key).
@@ -181,9 +274,58 @@ pub fn forget_guest(app: &AppHandle) {
 }
 
 /// What a bridge pass does once it knows the Vault's answer: download, or wait until the given time.
-enum Turn {
-    Synced(BridgeSyncReport),
+enum Turn<T> {
+    Synced(T),
     Waiting(DateTime<Utc>),
+}
+
+enum ManifestGate {
+    Proceed(BridgeClient, Box<ManifestOut>),
+    Waiting(DateTime<Utc>),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_manifest_with_guest_gate(
+    app: &AppHandle,
+    logger: &Logger,
+    base: &str,
+    token: &str,
+    machine_id: &str,
+    out_dir: &Path,
+    region: &str,
+    ruleset: &str,
+    faction: &str,
+    houses: HouseChoice,
+    automatic: bool,
+    trace: &TraceContext,
+) -> Result<ManifestGate, ApiError> {
+    let active_has_data =
+        ensure_local_addon_files(out_dir, region, ruleset, faction, houses, logger, trace);
+    if let Some(state) = guest_state(app) {
+        if let Some(until) = guest::wait_until(Utc::now(), &state, automatic && active_has_data) {
+            return Ok(ManifestGate::Waiting(until));
+        }
+    }
+    let client = crate::update::bridge_client(base.to_owned(), logger)?;
+    let manifest = client.fetch_manifest_traced(token, machine_id, &trace.child_span())?;
+    // The Vault's answer is the truth about the licence: a link made or undone on the website shows up here too.
+    if let Some(access) = manifest.access.as_ref() {
+        match access.kind.as_str() {
+            "account" => crate::activation::record_account(app, true),
+            "guest" => crate::activation::record_account(app, false),
+            _ => {}
+        }
+    }
+    let state = guest::state_from_access(manifest.access.as_ref());
+    set_guest(app, state.clone());
+    let active_has_data =
+        ensure_local_addon_files(out_dir, region, ruleset, faction, houses, logger, trace);
+    if let Some(until) =
+        state.and_then(|state| guest::wait_until(Utc::now(), &state, automatic && active_has_data))
+    {
+        return Ok(ManifestGate::Waiting(until));
+    }
+    Ok(ManifestGate::Proceed(client, Box::new(manifest)))
 }
 
 /// The bridge pass, gated for a guest. The manifest is read first: it costs no fetch. Nothing is downloaded before the
@@ -201,27 +343,24 @@ fn guest_gated_sync(
     houses: HouseChoice,
     automatic: bool,
     trace: &TraceContext,
-) -> Result<Turn, ApiError> {
-    if let Some(state) = guest_state(app) {
-        if let Some(until) = guest::wait_until(Utc::now(), &state, automatic) {
-            return Ok(Turn::Waiting(until));
-        }
-    }
-    let client = crate::update::bridge_client(base.to_owned(), logger)?;
-    let manifest = client.fetch_manifest_traced(token, machine_id, &trace.child_span())?;
-    // The Vault's answer is the truth about the licence: a link made or undone on the website shows up here too.
-    if let Some(access) = manifest.access.as_ref() {
-        match access.kind.as_str() {
-            "account" => crate::activation::record_account(app, true),
-            "guest" => crate::activation::record_account(app, false),
-            _ => {}
-        }
-    }
-    let state = guest::state_from_access(manifest.access.as_ref());
-    set_guest(app, state.clone());
-    if let Some(until) = state.and_then(|state| guest::wait_until(Utc::now(), &state, automatic)) {
-        return Ok(Turn::Waiting(until));
-    }
+) -> Result<Turn<BridgeSyncReport>, ApiError> {
+    let (client, manifest) = match prepare_manifest_with_guest_gate(
+        app,
+        logger,
+        base,
+        token,
+        machine_id,
+        out_dir,
+        target.region(),
+        target.ruleset(),
+        faction,
+        houses,
+        automatic,
+        trace,
+    )? {
+        ManifestGate::Waiting(until) => return Ok(Turn::Waiting(until)),
+        ManifestGate::Proceed(client, manifest) => (client, manifest),
+    };
     client
         .sync_target_from_manifest_traced(
             token,
@@ -237,11 +376,62 @@ fn guest_gated_sync(
         .map(Turn::Synced)
 }
 
+/// Multi-realm bridge pass gated for a guest, fetching the manifest once for all configured realms.
+#[allow(clippy::too_many_arguments)]
+fn guest_gated_multi_sync(
+    app: &AppHandle,
+    logger: &Logger,
+    base: &str,
+    token: &str,
+    machine_id: &str,
+    out_dir: &Path,
+    cache_root: &Path,
+    realms: &[RealmSpec],
+    current: (&str, &str),
+    current_faction: &str,
+    houses: HouseChoice,
+    automatic: bool,
+    trace: &TraceContext,
+) -> Result<Turn<MultiRealmSyncReport>, ApiError> {
+    let (client, manifest) = match prepare_manifest_with_guest_gate(
+        app,
+        logger,
+        base,
+        token,
+        machine_id,
+        out_dir,
+        current.0,
+        current.1,
+        current_faction,
+        houses,
+        automatic,
+        trace,
+    )? {
+        ManifestGate::Waiting(until) => return Ok(Turn::Waiting(until)),
+        ManifestGate::Proceed(client, manifest) => (client, manifest),
+    };
+    client
+        .sync_realms_from_manifest_traced(
+            token,
+            machine_id,
+            out_dir,
+            cache_root,
+            realms,
+            current,
+            current_faction,
+            houses,
+            &manifest,
+            trace,
+        )
+        .map(Turn::Synced)
+}
+
 /// Lets one sync pass run at a time. Auto-sync, "Sync now" and the tray all go through it. A request that finds a
-/// pass running is refused, not queued: the running pass fetches the same data.
+/// pass running is refused, not queued; callers that need fresh settings or a manual rerun can mark a pending rerun.
 #[derive(Debug, Default)]
 pub struct PassGate {
     running: AtomicBool,
+    pending_rerun: AtomicBool,
 }
 
 impl PassGate {
@@ -257,6 +447,29 @@ impl PassGate {
     pub fn is_running(&self) -> bool {
         self.running.load(Ordering::SeqCst)
     }
+
+    /// Marks that another pass should run right after the current pass finishes.
+    pub fn mark_pending_rerun(&self) {
+        self.pending_rerun.store(true, Ordering::SeqCst);
+    }
+
+    /// Returns and clears whether a pending rerun was requested.
+    pub fn take_pending_rerun(&self) -> bool {
+        self.pending_rerun.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// Marks a pending rerun on the app's pass gate so the currently running pass loops once more with fresh settings.
+pub fn mark_rerun_pending(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.pass_gate.mark_pending_rerun();
+    state.logger.info(
+        "sync",
+        "pass_rerun_marked",
+        &TraceContext::new(),
+        0,
+        serde_json::json!({}),
+    );
 }
 
 /// Holds the pass gate for the length of one pass.
@@ -300,8 +513,21 @@ pub fn run_pass(app: &AppHandle, schedule: ScheduleMode) -> Option<PassReport> {
             );
             return None;
         };
+        let _ = state.pass_gate.take_pending_rerun();
         crate::tray::refresh(app);
-        run_pass_inner(app, schedule)
+        loop {
+            let report = run_pass_inner(app, schedule);
+            if !state.pass_gate.take_pending_rerun() {
+                break report;
+            }
+            state.logger.info(
+                "sync",
+                "pass_rerun_pending",
+                &TraceContext::new(),
+                0,
+                serde_json::json!({ "schedule": schedule_name(schedule) }),
+            );
+        }
     };
     crate::tray::refresh(app);
     notify_outcome(app, &report);
@@ -324,6 +550,52 @@ fn notify_outcome(app: &AppHandle, report: &PassReport) {
     }
 }
 
+fn bridge_error_report(
+    app: &AppHandle,
+    logger: &Logger,
+    started_at: DateTime<Utc>,
+    err: ApiError,
+    trace: &TraceContext,
+) -> PassReport {
+    match err {
+        ApiError::UpdateRequired { latest_version } => {
+            crate::update::on_update_required(app, &latest_version);
+            PassReport::update_required(started_at, latest_version)
+        }
+        err @ ApiError::GuestLimit { .. } => {
+            // Not an error: the Vault refused a fetch of this guest. The prices stay, the time is shown.
+            let now = Utc::now();
+            let previous = guest_state(app);
+            let state = guest::state_after_limit(now, &err, previous.as_ref());
+            let until = state.as_ref().and_then(|s| s.next_fetch_at).unwrap_or(now);
+            set_guest(app, state);
+            PassReport::fetch_waiting(started_at, until)
+        }
+        err if err.is_device_revoked() => {
+            // The account page removed this PC: the Vault says so on the manifest or a file. This PC is no
+            // longer linked, so the window shows it as signed out, and the pass reports the refusal.
+            logger.warn(
+                "link",
+                "device_revoked_on_sync",
+                trace,
+                0,
+                serde_json::json!({ "status": err.status_code(), "code": err.error_code() }),
+            );
+            crate::link::forget_link_here(app);
+            PassReport::failed(started_at, err.to_string())
+        }
+        err => PassReport::failed(started_at, err.to_string()),
+    }
+}
+
+fn realm_status_code(status: &RealmSyncStatus) -> &'static str {
+    match status {
+        RealmSyncStatus::Ok => "ok",
+        RealmSyncStatus::Missing => "missing",
+        RealmSyncStatus::Failed => "failed",
+    }
+}
+
 fn run_pass_inner(app: &AppHandle, schedule: ScheduleMode) -> PassReport {
     let state = app.state::<AppState>();
     let logger = &state.logger;
@@ -334,7 +606,14 @@ fn run_pass_inner(app: &AppHandle, schedule: ScheduleMode) -> PassReport {
     let report = match plan(app, logger) {
         Err(PlanStop::SetupPending(reason)) => PassReport::setup_pending(started_at, reason),
         Err(PlanStop::Failed(message)) => PassReport::failed(started_at, message),
-        Ok((out_dir, target, base)) => {
+        Ok(sync_plan) => {
+            let SyncPlan {
+                out_dir,
+                target,
+                base,
+                settings,
+                detection,
+            } = sync_plan;
             if let Some(mut runtime) = lock_runtime(&state, logger) {
                 runtime.last_out_dir = Some(out_dir.clone());
             }
@@ -378,12 +657,137 @@ fn run_pass_inner(app: &AppHandle, schedule: ScheduleMode) -> PassReport {
             )
             .houses;
             if let Some((token, machine_id)) = crate::activation::bridge_credentials(app) {
+                let bridge_started = Instant::now();
+                let automatic = matches!(schedule, ScheduleMode::Interval(_));
+                if !settings.realms.is_empty() {
+                    if let Some(resolved) = resolve_current_realm(&settings, &detection) {
+                        logger.info(
+                            "sync",
+                            "current_realm_chosen",
+                            &trace,
+                            0,
+                            serde_json::json!({
+                                "region": resolved.realm.region,
+                                "ruleset": resolved.realm.ruleset,
+                                "faction": resolved.faction,
+                                "faction_source": resolved.faction_source,
+                                "reason": resolved.reason,
+                            }),
+                        );
+                        let Some(cache_root) = realm_cache_root(app) else {
+                            let report = PassReport::failed(
+                                started_at,
+                                "realm cache directory unavailable".to_owned(),
+                            );
+                            write_bridge_status(app, &out_dir, &report, None);
+                            return finish(app, schedule, report, started, &trace);
+                        };
+                        let specs = build_realm_specs(&settings, &detection);
+                        let result = guest_gated_multi_sync(
+                            app,
+                            logger,
+                            &base,
+                            &token,
+                            &machine_id,
+                            &out_dir,
+                            &cache_root,
+                            &specs,
+                            (&resolved.realm.region, &resolved.realm.ruleset),
+                            &resolved.faction,
+                            houses_choice,
+                            automatic,
+                            &trace,
+                        );
+                        let (report, current_houses) = match result {
+                            Ok(Turn::Waiting(until)) => {
+                                (PassReport::fetch_waiting(started_at, until), None)
+                            }
+                            Ok(Turn::Synced(multi)) => {
+                                crate::update::on_manifest_release(app, multi.app.as_ref());
+                                let statuses: Vec<RealmSyncStatusDto> = multi
+                                    .results
+                                    .iter()
+                                    .map(|r| RealmSyncStatusDto {
+                                        region: r.region.clone(),
+                                        ruleset: r.ruleset.clone(),
+                                        status: realm_status_code(&r.status),
+                                        error: r.error.clone(),
+                                    })
+                                    .collect();
+                                if let Some(mut runtime) = lock_runtime(&state, logger) {
+                                    runtime.realm_statuses = statuses;
+                                    if multi.placement.current_ok {
+                                        runtime.last_current_realm = Some((
+                                            resolved.realm.region.clone(),
+                                            resolved.realm.ruleset.clone(),
+                                            resolved.faction.clone(),
+                                        ));
+                                    }
+                                }
+                                let current_missing = multi.results.iter().any(|r| {
+                                    r.region == resolved.realm.region
+                                        && r.ruleset == resolved.realm.ruleset
+                                        && matches!(r.status, RealmSyncStatus::Missing)
+                                });
+                                let all_failed = !multi.results.is_empty()
+                                    && multi
+                                        .results
+                                        .iter()
+                                        .all(|r| matches!(r.status, RealmSyncStatus::Failed));
+                                let report = if !multi.placement.errors.is_empty() {
+                                    PassReport::failed(
+                                        started_at,
+                                        multi.placement.errors.join("; "),
+                                    )
+                                } else if current_missing {
+                                    PassReport::failed(
+                                        started_at,
+                                        format!(
+                                            "missing from manifest: {}_{}",
+                                            resolved.realm.region, resolved.realm.ruleset
+                                        ),
+                                    )
+                                } else if all_failed {
+                                    let message = multi
+                                        .results
+                                        .iter()
+                                        .find_map(|r| r.error.clone())
+                                        .unwrap_or_else(|| "all realms failed".to_owned());
+                                    PassReport::failed(started_at, message)
+                                } else {
+                                    PassReport::from_counts(
+                                        started_at,
+                                        PassCounts {
+                                            synced: multi.total_changed,
+                                            not_modified: 0,
+                                            failed: multi
+                                                .results
+                                                .iter()
+                                                .filter(|r| {
+                                                    matches!(r.status, RealmSyncStatus::Failed)
+                                                })
+                                                .count(),
+                                        },
+                                    )
+                                };
+                                (report, multi.current_houses)
+                            }
+                            Err(err) => (
+                                bridge_error_report(app, logger, started_at, err, &trace),
+                                None,
+                            ),
+                        };
+                        write_bridge_status(app, &out_dir, &report, current_houses.as_ref());
+                        return finish(app, schedule, report, started, &trace);
+                    }
+                }
+                if let Some(mut runtime) = lock_runtime(&state, logger) {
+                    runtime.realm_statuses.clear();
+                }
                 let faction = match &target {
                     agio_sync_core::config::SyncTarget::Single { faction, .. } => faction.as_str(),
                     agio_sync_core::config::SyncTarget::AllHouses { .. } => "",
                 };
-                let bridge_started = Instant::now();
-                let automatic = matches!(schedule, ScheduleMode::Interval(_));
                 let result = guest_gated_sync(
                     app,
                     logger,
@@ -425,36 +829,10 @@ fn run_pass_inner(app: &AppHandle, schedule: ScheduleMode) -> PassReport {
                         );
                         (report, bridge.houses)
                     }
-                    Err(ApiError::UpdateRequired { latest_version }) => {
-                        crate::update::on_update_required(app, &latest_version);
-                        (
-                            PassReport::update_required(started_at, latest_version),
-                            None,
-                        )
-                    }
-                    Err(err @ ApiError::GuestLimit { .. }) => {
-                        // Not an error: the Vault refused a fetch of this guest. The prices stay, the time is shown.
-                        let now = Utc::now();
-                        let previous = guest_state(app);
-                        let state = guest::state_after_limit(now, &err, previous.as_ref());
-                        let until = state.as_ref().and_then(|s| s.next_fetch_at).unwrap_or(now);
-                        set_guest(app, state);
-                        (PassReport::fetch_waiting(started_at, until), None)
-                    }
-                    Err(err) if err.is_device_revoked() => {
-                        // The account page removed this PC: the Vault says so on the manifest or a file. This PC is no
-                        // longer linked, so the window shows it as signed out, and the pass reports the refusal.
-                        logger.warn(
-                            "link",
-                            "device_revoked_on_sync",
-                            &trace,
-                            0,
-                            serde_json::json!({ "status": err.status_code(), "code": err.error_code() }),
-                        );
-                        crate::link::forget_link_here(app);
-                        (PassReport::failed(started_at, err.to_string()), None)
-                    }
-                    Err(err) => (PassReport::failed(started_at, err.to_string()), None),
+                    Err(err) => (
+                        bridge_error_report(app, logger, started_at, err, &trace),
+                        None,
+                    ),
                 };
                 write_bridge_status(app, &out_dir, &report, houses.as_ref());
                 return finish(app, schedule, report, started, &trace);
@@ -534,6 +912,7 @@ fn finish(
     if let Some(mut runtime) = lock_runtime(&state, logger) {
         runtime.last = Some(report.clone());
     }
+    let _ = app.emit("sync-finished", serde_json::json!({ "ok": report.ok }));
     if report.ok && report.setup_pending.is_none() {
         crate::update::clear_blocked(app);
         // A guest's history bundle is a fetch of its own. It is downloaded only with new prices, in the same window.
@@ -552,9 +931,18 @@ enum PlanStop {
     Failed(String),
 }
 
-/// What a pass needs: the addon folder, the house and the server base URL.
-fn plan(app: &AppHandle, logger: &Logger) -> Result<(PathBuf, SyncTarget, String), PlanStop> {
-    let (_settings, auth, addon) = current_state(app, logger).map_err(PlanStop::Failed)?;
+struct SyncPlan {
+    out_dir: PathBuf,
+    target: SyncTarget,
+    base: String,
+    settings: AppSettings,
+    detection: Detection,
+}
+
+/// What a pass needs: the addon folder, the house, the server base URL, and the current settings/detection.
+fn plan(app: &AppHandle, logger: &Logger) -> Result<SyncPlan, PlanStop> {
+    let (settings, auth, addon, detection) =
+        scan_current_state(app, logger).map_err(PlanStop::Failed)?;
     if let Some(dir) = &addon.dir {
         ensure_extras_stub_logged(dir, logger);
     }
@@ -571,7 +959,13 @@ fn plan(app: &AppHandle, logger: &Logger) -> Result<(PathBuf, SyncTarget, String
         external_key: String::new(),
     };
     let base = crate::endpoint::server_url().map_err(|e| PlanStop::Failed(e.to_string()))?;
-    Ok((out_dir, target, base))
+    Ok(SyncPlan {
+        out_dir,
+        target,
+        base,
+        settings,
+        detection,
+    })
 }
 
 fn ensure_extras_stub_logged(out_dir: &Path, logger: &Logger) {
@@ -647,13 +1041,14 @@ fn log_houses(
 }
 
 /// The `pricebook_status.lua` of a bridge pass: `running` while the auto-sync runs, `stopped` otherwise, `error`
-/// when the pass failed. `last_sync_unix` is the time of the last pass that wrote new content.
-pub fn bridge_status(
+/// when the pass failed. `last_sync_unix` is the time of the last pass that wrote new content, and `last_check` is the
+/// `(unix, utc)` of the last pass that contacted the Vault (preserved when no remote request occurred).
+pub fn bridge_status_with_check(
     report: &PassReport,
     houses: Option<&HousesSyncReport>,
     running: bool,
     last_sync_unix: i64,
-    now: DateTime<Utc>,
+    last_check: (i64, String),
 ) -> ClientStatus {
     let (houses_synced, houses_not_modified) = match houses {
         Some(h) if h.changed => (h.houses, 0),
@@ -674,8 +1069,8 @@ pub fn bridge_status(
         } else {
             0
         },
-        last_check_unix: now.timestamp(),
-        last_check_utc: timestamp(now),
+        last_check_unix: last_check.0,
+        last_check_utc: last_check.1,
         last_sync_unix,
         last_result: report.last_result(),
         houses_synced,
@@ -684,8 +1079,47 @@ pub fn bridge_status(
     }
 }
 
+#[cfg(test)]
+pub fn bridge_status(
+    report: &PassReport,
+    houses: Option<&HousesSyncReport>,
+    running: bool,
+    last_sync_unix: i64,
+    now: DateTime<Utc>,
+) -> ClientStatus {
+    let last_check = if report.had_remote_check() {
+        (now.timestamp(), timestamp(now))
+    } else {
+        (0, String::new())
+    };
+    bridge_status_with_check(report, houses, running, last_sync_unix, last_check)
+}
+
+fn read_existing_last_check(out_dir: &Path) -> (i64, String) {
+    let Ok(text) = std::fs::read_to_string(OutputLayout::detect(out_dir).path(AddonFile::Status))
+    else {
+        return (0, String::new());
+    };
+    let mut unix = 0i64;
+    let mut utc = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("last_check_unix = ") {
+            if let Ok(parsed) = rest.trim_end_matches(',').parse::<i64>() {
+                unix = parsed;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("last_check_utc = \"") {
+            if let Some(val) = rest.strip_suffix("\",") {
+                utc = val.to_owned();
+            }
+        }
+    }
+    (unix, utc)
+}
+
 /// Writes the status after a bridge pass (see [`bridge_status`]). The time of the last new content is kept in the
-/// runtime, or read from the files when the app has not seen one yet.
+/// runtime, or read from the files when the app has not seen one yet; `last_check_unix` is preserved when no remote
+/// check occurred.
 fn write_bridge_status(
     app: &AppHandle,
     out_dir: &Path,
@@ -696,18 +1130,41 @@ fn write_bridge_status(
     let logger = &state.logger;
     let now = Utc::now();
     let changed = report.ok && (report.synced > 0);
-    let (running, last_sync_unix) = match lock_runtime(&state, logger) {
+    let remote_checked = report.had_remote_check();
+    let (running, last_sync_unix, last_check) = match lock_runtime(&state, logger) {
         Some(mut runtime) => {
             if changed {
                 runtime.bridge_last_sync_unix = now.timestamp();
             } else if runtime.bridge_last_sync_unix == 0 {
                 runtime.bridge_last_sync_unix = last_sync_unix_of(out_dir, logger);
             }
-            (runtime.runner.is_some(), runtime.bridge_last_sync_unix)
+            if remote_checked {
+                runtime.bridge_last_check_unix = now.timestamp();
+                runtime.bridge_last_check_utc = timestamp(now);
+            } else if runtime.bridge_last_check_unix == 0 {
+                let (unix, utc) = read_existing_last_check(out_dir);
+                runtime.bridge_last_check_unix = unix;
+                runtime.bridge_last_check_utc = utc;
+            }
+            (
+                runtime.runner.is_some(),
+                runtime.bridge_last_sync_unix,
+                (
+                    runtime.bridge_last_check_unix,
+                    runtime.bridge_last_check_utc.clone(),
+                ),
+            )
         }
-        None => (false, last_sync_unix_of(out_dir, logger)),
+        None => {
+            let check = if remote_checked {
+                (now.timestamp(), timestamp(now))
+            } else {
+                read_existing_last_check(out_dir)
+            };
+            (false, last_sync_unix_of(out_dir, logger), check)
+        }
     };
-    let status = bridge_status(report, houses, running, last_sync_unix, now);
+    let status = bridge_status_with_check(report, houses, running, last_sync_unix, last_check);
     if let Err(err) = write_client_status(
         &OutputLayout::detect(out_dir),
         &status,
@@ -889,6 +1346,37 @@ mod tests {
             PassReport::failed(at, "down".to_owned()).last_result(),
             "error"
         );
+        assert_eq!(PassReport::fetch_waiting(at, at).last_result(), "waiting");
+        assert_eq!(
+            PassReport::setup_pending(at, "no_addon_folder").last_result(),
+            "setup_pending"
+        );
+    }
+
+    #[test]
+    fn skipped_passes_do_not_overwrite_last_check_unix() {
+        let now = Utc::now();
+        let waiting = PassReport::fetch_waiting(now, now);
+        assert!(!waiting.had_remote_check());
+        let status = bridge_status_with_check(
+            &waiting,
+            None,
+            true,
+            100,
+            (1_700_000_000, "2023-11-14T22:13:20Z".to_owned()),
+        );
+        assert_eq!(status.last_result, "waiting");
+        assert_eq!(status.last_check_unix, 1_700_000_000);
+
+        let default_status = bridge_status(&waiting, None, true, 100, now);
+        assert_eq!(default_status.last_check_unix, 0);
+
+        let pending = PassReport::setup_pending(now, "house_not_ready");
+        assert!(!pending.had_remote_check());
+        assert_eq!(
+            bridge_status(&pending, None, true, 0, now).last_result,
+            "setup_pending"
+        );
     }
 
     #[test]
@@ -940,6 +1428,73 @@ mod tests {
         drop(first);
         assert!(!gate.is_running());
         assert!(gate.try_enter().is_some(), "free again after the pass");
+    }
+
+    #[test]
+    fn pass_gate_pending_rerun_round_trip() {
+        let gate = PassGate::default();
+        assert!(!gate.take_pending_rerun());
+        gate.mark_pending_rerun();
+        assert!(gate.take_pending_rerun());
+        assert!(!gate.take_pending_rerun());
+    }
+
+    #[test]
+    fn build_realm_specs_collects_both_factions_and_saved_faction() {
+        use crate::detect::CharRecord;
+        use crate::settings::SavedRealm;
+
+        let mut settings = AppSettings {
+            realms: vec![
+                SavedRealm {
+                    region: "us".to_owned(),
+                    ruleset: "normal".to_owned(),
+                    faction: Some("horde".to_owned()),
+                    primary: true,
+                },
+                SavedRealm {
+                    region: "eu".to_owned(),
+                    ruleset: "pvp".to_owned(),
+                    faction: None,
+                    primary: false,
+                },
+            ],
+            ..Default::default()
+        };
+        settings
+            .remembered_rulesets
+            .insert("us/Thrall@Area 52".to_owned(), "normal".to_owned());
+
+        let detection = Detection {
+            region: Some("us"),
+            all_characters: vec![
+                CharRecord {
+                    key: "Jaina@Stormrage".to_owned(),
+                    name: "Jaina".to_owned(),
+                    faction: Some("alliance"),
+                    ruleset: Some("normal"),
+                    seen: 100,
+                },
+                CharRecord {
+                    key: "Thrall@Area 52".to_owned(),
+                    name: "Thrall".to_owned(),
+                    faction: Some("horde"),
+                    ruleset: None,
+                    seen: 90,
+                },
+            ],
+            ..Detection::default()
+        };
+
+        let specs = build_realm_specs(&settings, &detection);
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].faction, "alliance");
+        assert_eq!(
+            specs[0].factions,
+            vec!["alliance".to_owned(), "horde".to_owned()]
+        );
+        assert_eq!(specs[1].faction, "alliance");
+        assert_eq!(specs[1].factions, vec!["alliance".to_owned()]);
     }
 
     #[test]

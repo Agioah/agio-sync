@@ -8,10 +8,11 @@ use crate::history_bundle::{history_bundle_file_name, merge_bundle, render_bundl
 use crate::layout::{AddonFile, OutputLayout};
 use crate::logging::{Logger, TraceContext};
 use crate::writer::{
-    active_file_series, atomic_write, ensure_extras_stub, houses_file_name, houses_state_key,
-    latest_sync_unix, load_etag_state, output_stem, read_house_cache, remove_house_cache,
-    rerender_houses_from_cache, rerender_series_lua, series_state_key, write_active_houses_lua,
-    write_client_status, write_etag_state, write_extras_lua, write_house_cache, write_houses_lua,
+    active_file_has_data, active_file_series, atomic_write, ensure_extras_stub,
+    houses_file_has_data, houses_file_name, houses_state_key, latest_sync_unix, load_etag_state,
+    output_stem, read_house_cache, remove_house_cache, rerender_houses_from_cache,
+    rerender_series_lua, series_state_key, write_active_houses_lua, write_client_status,
+    write_etag_state, write_extras_lua, write_house_cache, write_houses_lua,
     write_pricebook_outputs, ClientStatus, EtagStateFile, HouseEntry, SeriesOutputTarget,
     WriterError, ADDON_LUA_FORMAT, HOUSE_FACTIONS,
 };
@@ -352,6 +353,9 @@ pub fn sync_pass(
 }
 
 /// One pass that also writes `pricebook_status.lua` for the given schedule, and returns what it did.
+///
+/// Only the bridge path (`BridgeClient::sync_realms_from_manifest_traced`) serves several realms because the Worker
+/// serves `/v1/manifest` and `/v1/download/*`, not `/v1/exports/*`.
 pub fn sync_pass_scheduled(
     client: &PricebookClient,
     output_dir: &Path,
@@ -479,15 +483,17 @@ fn upgrade_addon_format(
     };
     let before = state.clone();
     let from = state.addon_format;
+    let active_ok = active_file_has_data(&layout.path(AddonFile::Active));
+    let houses_ok = houses_file_has_data(&layout.path(AddonFile::Houses));
     if from == ADDON_LUA_FORMAT {
-        // Nothing is stale. A missing active file is restored only for a series that was synced (it has an ETag): a
-        // series never synced has nothing to restore.
+        // Nothing is stale. Missing or stub-only price files are restored only for a scope that was synced (it has an
+        // ETag): a scope never synced has nothing to restore.
         let prefix = scope_prefix(target);
         let synced_before = state
             .series
             .iter()
             .any(|(key, entry)| key.starts_with(&prefix) && !entry.etag.is_empty());
-        if layout.path(AddonFile::Active).is_file() || !synced_before {
+        if (active_ok && houses_ok) || !synced_before {
             return;
         }
     }
@@ -499,7 +505,7 @@ fn upgrade_addon_format(
     let mut cleared: Vec<String> = Vec::new();
     let mut complete = true;
 
-    if from != ADDON_LUA_FORMAT {
+    if from != ADDON_LUA_FORMAT || !houses_ok {
         match rerender_houses_from_cache(
             layout,
             region,
@@ -534,52 +540,55 @@ fn upgrade_addon_format(
         }
     }
 
-    match active_series(target, layout) {
-        Some((faction, external_key)) => {
-            let stem = output_stem(region, ruleset, &faction, &external_key);
-            match rerender_series_lua(layout, &stem, logger, trace) {
-                Ok(Some(files)) => rewritten.extend(
-                    files
-                        .iter()
-                        .filter_map(|path| path.file_name())
-                        .map(|name| name.to_string_lossy().into_owned()),
-                ),
-                Ok(None) => {
-                    let key = series_state_key(region, ruleset, &faction, &external_key);
-                    let cleared_now = clear_etags_where(&mut state, |candidate| candidate == key);
-                    logger.warn(
-                        "writer",
-                        "addon_series_json_missing",
-                        trace,
-                        elapsed_ms(started),
-                        json!({ "series": key, "etag_cleared": !cleared_now.is_empty() }),
-                    );
-                    cleared.extend(cleared_now);
-                }
-                Err(err) => {
-                    complete = false;
-                    logger.warn(
-                        "writer",
-                        "addon_series_rerender_failed",
-                        trace,
-                        elapsed_ms(started),
-                        json!({ "series": stem, "error": err.to_string() }),
-                    );
+    if from != ADDON_LUA_FORMAT || !active_ok {
+        match active_series(target, layout) {
+            Some((faction, external_key)) => {
+                let stem = output_stem(region, ruleset, &faction, &external_key);
+                match rerender_series_lua(layout, &stem, logger, trace) {
+                    Ok(Some(files)) => rewritten.extend(
+                        files
+                            .iter()
+                            .filter_map(|path| path.file_name())
+                            .map(|name| name.to_string_lossy().into_owned()),
+                    ),
+                    Ok(None) => {
+                        let key = series_state_key(region, ruleset, &faction, &external_key);
+                        let cleared_now =
+                            clear_etags_where(&mut state, |candidate| candidate == key);
+                        logger.warn(
+                            "writer",
+                            "addon_series_json_missing",
+                            trace,
+                            elapsed_ms(started),
+                            json!({ "series": key, "etag_cleared": !cleared_now.is_empty() }),
+                        );
+                        cleared.extend(cleared_now);
+                    }
+                    Err(err) => {
+                        complete = false;
+                        logger.warn(
+                            "writer",
+                            "addon_series_rerender_failed",
+                            trace,
+                            elapsed_ms(started),
+                            json!({ "series": stem, "error": err.to_string() }),
+                        );
+                    }
                 }
             }
-        }
-        None => {
-            let prefix = scope_prefix(target);
-            logger.warn(
-                "writer",
-                "addon_series_unknown",
-                trace,
-                elapsed_ms(started),
-                json!({ "scope": prefix }),
-            );
-            cleared.extend(clear_etags_where(&mut state, |key| {
-                key.starts_with(&prefix)
-            }));
+            None => {
+                let prefix = scope_prefix(target);
+                logger.warn(
+                    "writer",
+                    "addon_series_unknown",
+                    trace,
+                    elapsed_ms(started),
+                    json!({ "scope": prefix }),
+                );
+                cleared.extend(clear_etags_where(&mut state, |key| {
+                    key.starts_with(&prefix)
+                }));
+            }
         }
     }
 

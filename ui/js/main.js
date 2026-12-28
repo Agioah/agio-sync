@@ -5,7 +5,7 @@
   const { invoke, listen, t, setLanguage, reportError, showMessage, relativeTime, bindTitlebar, showView, segment } =
     window.AgioUI;
 
-  const RULESETS = ["normal", "pvp", "roleplay", "roleplay_pvp"];
+  const RULESETS = ["normal", "pvp", "roleplay", "roleplay_pvp", "hardcore"];
   const $ = (id) => document.getElementById(id);
 
   let settings = null;
@@ -262,6 +262,21 @@
       });
       return;
     }
+    if (uiMode === "signin-service-error") {
+      showProblem({
+        icon: "clock",
+        title: t("signin.service_error_title"),
+        body: t("signin.service_error_body"),
+        primaryText: t("signin.retry"),
+        onPrimary: startLink,
+        secondaryText: t("signin.cancel"),
+        onSecondary: () => {
+          uiMode = "auto";
+          render();
+        },
+      });
+      return;
+    }
 
     if (runtime && runtime.update && runtime.update.status === "required") {
       showProblem({
@@ -305,7 +320,7 @@
       return;
     }
 
-    if (detected && detected.state === "needs-ruleset") {
+    if (detected && detected.state === "needs-ruleset" && !(settings && Array.isArray(settings.realms) && settings.realms.length > 0)) {
       showProblem({
         title: t("problem.ruleset_title"),
         body: t("problem.ruleset_body"),
@@ -367,6 +382,8 @@
         uiMode = "signin-max-devices";
       } else if (account.link_state === "offline") {
         uiMode = "signin-offline";
+      } else if (account.link_state === "service_error") {
+        uiMode = "signin-service-error";
       }
     }
     render();
@@ -451,6 +468,7 @@
     guest_limit: "signin-guest-limit",
     refused: "signin-refused",
     unauthorized: "signin-refused",
+    service_error: "signin-service-error",
   };
 
   // Every sign-in button starts here: the PC registers as a guest when it has no token, asks for a code and waits for
@@ -493,6 +511,10 @@
             // The Rust side could not reach the Vault for its polls: the same screen as a failed start.
             stopPolling();
             uiMode = "signin-offline";
+            render();
+          } else if (status.state === "service_error") {
+            stopPolling();
+            uiMode = "signin-service-error";
             render();
           } else if (status.state === "idle") {
             // The sign in ended on the Rust side without a result here: this PC was removed on the account page.
@@ -563,9 +585,9 @@
     });
   }
 
-  function openOptions({ animate = true } = {}) {
+  function openOptions({ animate = true, tab = null } = {}) {
     showView("options", { animate });
-    if (window.AgioOptions) return window.AgioOptions.open();
+    if (window.AgioOptions) return window.AgioOptions.open(tab);
   }
 
   async function closeOptions() {
@@ -590,13 +612,13 @@
     await refresh();
 
     if (window.AGIO_INITIAL_VIEW && window.AGIO_INITIAL_VIEW.view === "options") {
-      await openOptions({ animate: false });
+      await openOptions({ animate: false, tab: window.AGIO_INITIAL_VIEW.tab || "general" });
     } else if (window.AGIO_INITIAL_VIEW && window.AGIO_INITIAL_VIEW.mode) {
       uiMode = window.AGIO_INITIAL_VIEW.mode;
       render();
     }
 
-    listen("options-open", () => openOptions());
+    listen("options-open", ({ payload }) => openOptions({ tab: payload && payload.tab }));
     listen("language-changed", async ({ payload }) => {
       await setLanguage(payload.code, payload.tag);
       render();

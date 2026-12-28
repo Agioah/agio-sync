@@ -11,6 +11,8 @@ use thiserror::Error;
 
 pub const SETTINGS_FILENAME: &str = "agio-sync-settings.json";
 pub const SETTINGS_VERSION: u32 = 2;
+pub const MAX_REALMS: usize = 4;
+pub const SAVED_FACTIONS: [&str; 2] = ["alliance", "horde"];
 
 /// Keys of version 1 that never come back: secrets, and values the app no longer chooses.
 const DROPPED_V1_KEYS: [&str; 5] = [
@@ -47,6 +49,17 @@ pub struct ManualSelection {
     pub faction: String,
 }
 
+/// One auction house configured in the Options list (region + ruleset, with optional preferred faction and one marked primary).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedRealm {
+    pub region: String,
+    pub ruleset: String,
+    #[serde(default)]
+    pub faction: Option<String>,
+    #[serde(default)]
+    pub primary: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -56,6 +69,8 @@ pub struct AppSettings {
     pub auto_sync: bool,
     pub detect_from_game: bool,
     pub manual_selection: Option<ManualSelection>,
+    #[serde(default)]
+    pub realms: Vec<SavedRealm>,
     /// Ruleset remembered per character, keyed by `<region>/<Name@realm>`.
     pub remembered_rulesets: BTreeMap<String, String>,
     pub start_with_windows: bool,
@@ -86,6 +101,7 @@ impl Default for AppSettings {
             auto_sync: true,
             detect_from_game: true,
             manual_selection: None,
+            realms: Vec::new(),
             remembered_rulesets: BTreeMap::new(),
             start_with_windows: true,
             start_minimized: false,
@@ -226,6 +242,178 @@ fn migrate_v1(map: &Map<String, Value>) -> (AppSettings, MigrationReport) {
             dropped_keys: dropped,
         },
     )
+}
+
+fn normalize_allowed(raw: &str, allowed: &[&'static str]) -> Option<String> {
+    let folded = raw.trim().to_ascii_lowercase();
+    allowed.contains(&folded.as_str()).then_some(folded)
+}
+
+fn normalize_saved_faction(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let folded = raw.trim().to_ascii_lowercase();
+    if folded.is_empty() {
+        return Ok(None);
+    }
+    if SAVED_FACTIONS.contains(&folded.as_str()) {
+        Ok(Some(folded))
+    } else {
+        Err(format!("unsupported realm faction: {folded}"))
+    }
+}
+
+/// Validates and normalizes the Options realm list (max 4, unique `(region, ruleset)`, valid fields, exactly one primary).
+pub fn validate_realms(realms: &[SavedRealm]) -> Result<Vec<SavedRealm>, String> {
+    if realms.is_empty() {
+        return Ok(Vec::new());
+    }
+    if realms.len() > MAX_REALMS {
+        return Err(format!("at most {MAX_REALMS} realms may be configured"));
+    }
+    let mut normalized = Vec::with_capacity(realms.len());
+    let mut seen = std::collections::BTreeSet::new();
+    let mut primaries = 0usize;
+    for realm in realms {
+        let region = normalize_allowed(&realm.region, &crate::detect::REGIONS)
+            .ok_or_else(|| format!("unknown realm region: {}", realm.region))?;
+        let ruleset = normalize_allowed(&realm.ruleset, &crate::detect::RULESETS)
+            .ok_or_else(|| format!("unknown realm ruleset: {}", realm.ruleset))?;
+        let faction = normalize_saved_faction(realm.faction.as_deref())?;
+        if !seen.insert((region.clone(), ruleset.clone())) {
+            return Err(format!("duplicate realm ({region}, {ruleset})"));
+        }
+        if realm.primary {
+            primaries += 1;
+        }
+        normalized.push(SavedRealm {
+            region,
+            ruleset,
+            faction,
+            primary: realm.primary,
+        });
+    }
+    if primaries != 1 {
+        return Err("exactly one realm must be marked primary".to_owned());
+    }
+    Ok(normalized)
+}
+
+/// Details of an automatic migration into `AppSettings::realms` (for structured logging).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealmMigration {
+    pub reason: &'static str,
+    pub region: String,
+    pub ruleset: String,
+    pub faction: Option<String>,
+}
+
+/// Migrates an empty `settings.realms` list from older single-realm settings without erasing `manual_selection` or
+/// `remembered_rulesets`. Returns `None` if `realms` is already populated or no rule yields a valid realm.
+pub fn migrate_realms(
+    settings: &mut AppSettings,
+    detected_region: Option<&str>,
+    last_char_key: Option<&str>,
+) -> Option<RealmMigration> {
+    if !settings.realms.is_empty() {
+        return None;
+    }
+
+    let valid_detected_region =
+        detected_region.and_then(|r| normalize_allowed(r, &crate::detect::REGIONS));
+
+    // Rule 1: manual selection.
+    if let Some(manual) = &settings.manual_selection {
+        if let (Some(region), Some(ruleset)) = (
+            normalize_allowed(&manual.region, &crate::detect::REGIONS),
+            normalize_allowed(&manual.ruleset, &crate::detect::RULESETS),
+        ) {
+            let faction = normalize_allowed(&manual.faction, &SAVED_FACTIONS);
+            settings.realms = vec![SavedRealm {
+                region: region.clone(),
+                ruleset: ruleset.clone(),
+                faction: faction.clone(),
+                primary: true,
+            }];
+            return Some(RealmMigration {
+                reason: "manual_selection",
+                region,
+                ruleset,
+                faction,
+            });
+        }
+    }
+
+    // Rule 2: last character's remembered ruleset in the detected region.
+    if let (Some(region), Some(char_key)) = (&valid_detected_region, last_char_key) {
+        let key = format!("{region}/{char_key}");
+        if let Some(ruleset) = settings
+            .remembered_rulesets
+            .get(&key)
+            .and_then(|r| normalize_allowed(r, &crate::detect::RULESETS))
+        {
+            settings.realms = vec![SavedRealm {
+                region: region.clone(),
+                ruleset: ruleset.clone(),
+                faction: None,
+                primary: true,
+            }];
+            return Some(RealmMigration {
+                reason: "last_character_ruleset",
+                region: region.clone(),
+                ruleset,
+                faction: None,
+            });
+        }
+    }
+
+    // Rule 3: all remembered_rulesets entries agree on a single valid ruleset and a valid region is known.
+    if !settings.remembered_rulesets.is_empty() {
+        let mut distinct_rulesets = std::collections::BTreeSet::new();
+        let mut all_valid = true;
+        for raw_ruleset in settings.remembered_rulesets.values() {
+            match normalize_allowed(raw_ruleset, &crate::detect::RULESETS) {
+                Some(rs) => {
+                    distinct_rulesets.insert(rs);
+                }
+                None => {
+                    all_valid = false;
+                    break;
+                }
+            }
+        }
+        if all_valid && distinct_rulesets.len() == 1 {
+            let ruleset = distinct_rulesets.into_iter().next()?;
+            let region = valid_detected_region.or_else(|| {
+                let mut key_regions = std::collections::BTreeSet::new();
+                for k in settings.remembered_rulesets.keys() {
+                    let prefix = k.split_once('/').map(|(reg, _)| reg)?;
+                    let reg = normalize_allowed(prefix, &crate::detect::REGIONS)?;
+                    key_regions.insert(reg);
+                }
+                (key_regions.len() == 1)
+                    .then(|| key_regions.into_iter().next())
+                    .flatten()
+            });
+            if let Some(region) = region {
+                settings.realms = vec![SavedRealm {
+                    region: region.clone(),
+                    ruleset: ruleset.clone(),
+                    faction: None,
+                    primary: true,
+                }];
+                return Some(RealmMigration {
+                    reason: "remembered_rulesets_agreed",
+                    region,
+                    ruleset,
+                    faction: None,
+                });
+            }
+        }
+    }
+
+    None
 }
 
 #[cfg(test)]
@@ -382,5 +570,154 @@ mod tests {
         assert_eq!(settings.language, "xx");
         let (auto, _) = AppSettings::from_json_str(r#"{"language":"auto"}"#).expect("parses");
         assert_eq!(auto.language, crate::i18n::AUTO);
+    }
+
+    #[test]
+    fn realms_defaults_empty_for_old_files_and_round_trips_through_json() {
+        let (old, _) =
+            AppSettings::from_json_str(r#"{"version": 2}"#).expect("parse v2 without realms");
+        assert!(old.realms.is_empty());
+
+        let settings = AppSettings {
+            realms: vec![
+                SavedRealm {
+                    region: "eu".to_owned(),
+                    ruleset: "normal".to_owned(),
+                    faction: Some("horde".to_owned()),
+                    primary: true,
+                },
+                SavedRealm {
+                    region: "us".to_owned(),
+                    ruleset: "pvp".to_owned(),
+                    faction: None,
+                    primary: false,
+                },
+            ],
+            ..AppSettings::default()
+        };
+        let raw = serde_json::to_string(&settings).expect("serializes");
+        let (back, _) = AppSettings::from_json_str(&raw).expect("parses");
+        assert_eq!(back.realms, settings.realms);
+    }
+
+    fn realm(region: &str, ruleset: &str, faction: Option<&str>, primary: bool) -> SavedRealm {
+        SavedRealm {
+            region: region.to_owned(),
+            ruleset: ruleset.to_owned(),
+            faction: faction.map(str::to_owned),
+            primary,
+        }
+    }
+
+    #[test]
+    fn validate_realms_accepts_empty_and_normalizes_valid_list() {
+        assert_eq!(validate_realms(&[]), Ok(Vec::new()));
+        let input = vec![
+            realm(" EU ", " Normal ", Some(" Horde "), true),
+            realm("us", "PVP", None, false),
+        ];
+        let out = validate_realms(&input).expect("valid");
+        assert_eq!(
+            out,
+            vec![
+                realm("eu", "normal", Some("horde"), true),
+                realm("us", "pvp", None, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn validate_realms_rejects_over_limit_duplicates_bad_primaries_and_unknown_values() {
+        let too_many = vec![
+            realm("us", "normal", None, true),
+            realm("us", "pvp", None, false),
+            realm("eu", "normal", None, false),
+            realm("eu", "pvp", None, false),
+            realm("kr", "normal", None, false),
+        ];
+        assert!(validate_realms(&too_many).is_err());
+
+        let dup = vec![
+            realm("EU", "Normal", None, true),
+            realm("eu", "normal", Some("alliance"), false),
+        ];
+        assert!(validate_realms(&dup).is_err());
+
+        let zero_primary = vec![realm("us", "normal", None, false)];
+        assert!(validate_realms(&zero_primary).is_err());
+
+        let two_primaries = vec![
+            realm("us", "normal", None, true),
+            realm("eu", "normal", None, true),
+        ];
+        assert!(validate_realms(&two_primaries).is_err());
+
+        assert!(validate_realms(&[realm("cn", "normal", None, true)]).is_err());
+        assert!(validate_realms(&[realm("us", "mythic", None, true)]).is_err());
+        assert!(validate_realms(&[realm("us", "normal", Some("neutral"), true)]).is_err());
+        assert!(validate_realms(&[realm("us", "normal", Some("other"), true)]).is_err());
+    }
+
+    #[test]
+    fn migrate_realms_uses_all_three_fallback_rules_and_skips_when_non_empty() {
+        // Non-empty realms: no-op.
+        let mut already = AppSettings {
+            realms: vec![realm("us", "normal", None, true)],
+            manual_selection: Some(ManualSelection {
+                region: "eu".to_owned(),
+                ruleset: "pvp".to_owned(),
+                faction: "horde".to_owned(),
+            }),
+            ..AppSettings::default()
+        };
+        assert_eq!(migrate_realms(&mut already, Some("eu"), Some("A@r")), None);
+        assert_eq!(already.realms, vec![realm("us", "normal", None, true)]);
+
+        // Rule 1: manual_selection (drops neutral faction, keeps alliance/horde, retains manual_selection).
+        let mut s1 = AppSettings {
+            manual_selection: Some(ManualSelection {
+                region: "EU".to_owned(),
+                ruleset: "PVP".to_owned(),
+                faction: "neutral".to_owned(),
+            }),
+            ..AppSettings::default()
+        };
+        let m1 = migrate_realms(&mut s1, None, None).expect("rule 1");
+        assert_eq!(m1.reason, "manual_selection");
+        assert_eq!(m1.faction, None);
+        assert_eq!(s1.realms, vec![realm("eu", "pvp", None, true)]);
+        assert!(s1.manual_selection.is_some());
+
+        // Rule 2: last_character_ruleset.
+        let mut s2 = AppSettings::default();
+        s2.remembered_rulesets
+            .insert("us/Alpha@r".to_owned(), "hardcore".to_owned());
+        s2.remembered_rulesets
+            .insert("us/Beta@r".to_owned(), "pvp".to_owned());
+        let m2 = migrate_realms(&mut s2, Some("us"), Some("Alpha@r")).expect("rule 2");
+        assert_eq!(m2.reason, "last_character_ruleset");
+        assert_eq!(s2.realms, vec![realm("us", "hardcore", None, true)]);
+        assert_eq!(s2.remembered_rulesets.len(), 2);
+
+        // Rule 3: remembered_rulesets_agreed (with region from keys when detected_region is None).
+        let mut s3 = AppSettings::default();
+        s3.remembered_rulesets
+            .insert("eu/One@r".to_owned(), "roleplay".to_owned());
+        s3.remembered_rulesets
+            .insert("eu/Two@r".to_owned(), "ROLEPLAY".to_owned());
+        let m3 = migrate_realms(&mut s3, None, None).expect("rule 3");
+        assert_eq!(m3.reason, "remembered_rulesets_agreed");
+        assert_eq!(s3.realms, vec![realm("eu", "roleplay", None, true)]);
+
+        // Rule 3 does not fire when remembered_rulesets disagree.
+        let mut disagree = AppSettings::default();
+        disagree
+            .remembered_rulesets
+            .insert("eu/One@r".to_owned(), "normal".to_owned());
+        disagree
+            .remembered_rulesets
+            .insert("eu/Two@r".to_owned(), "pvp".to_owned());
+        assert_eq!(migrate_realms(&mut disagree, Some("eu"), None), None);
+        assert!(disagree.realms.is_empty());
     }
 }

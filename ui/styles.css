@@ -196,6 +196,7 @@ select {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
 }
@@ -682,20 +683,71 @@ select {
   cursor: default;
 }
 
-/* Options view (short, single page, no tabs, no Save/Cancel) */
+/* Options view (3 tabs: General, Subastas, Cuenta; saves immediately) */
+#view-options {
+  overflow-x: hidden;
+}
+
 .options-content {
-  padding: 20px 28px 24px;
+  padding: 16px 20px 20px;
   max-width: 680px;
   width: 100%;
+  min-width: 0;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
+  gap: 12px;
+  overflow-x: hidden;
+}
+
+.opt-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  min-width: 0;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.opt-tab {
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.opt-tab:hover:not(.on) {
+  color: var(--text);
+}
+
+.opt-tab.on {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.opt-tabpanel {
+  display: flex;
+  flex-direction: column;
   gap: 10px;
+  min-width: 0;
 }
 
 .opt-list {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -705,8 +757,9 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 8px 14px;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 14px;
   border-top: 1px solid var(--line);
 }
 
@@ -724,18 +777,37 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
+}
+
+.opt-row > .btn,
+.opt-row-head > .btn {
+  flex: none;
+}
+
+.opt-row > .title-sm,
+.opt-row-head > .title-sm {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .opt-meta {
   display: grid;
   gap: 2px;
+  flex: 1;
   min-width: 0;
 }
 
 .opt-value {
+  min-width: 0;
   font-size: 12px;
   color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.opt-value.opt-path {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -747,6 +819,138 @@ select {
   flex-direction: column;
   gap: 6px;
   padding-top: 4px;
+  min-width: 0;
+}
+
+/* Auction houses inline list & add selector */
+.house-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.house-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.house-item-meta {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.house-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.house-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.house-item-sub {
+  font-size: 11px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.badge-primary {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #dca77f24;
+  color: var(--acc);
+  border: 1px solid #dca77f55;
+  white-space: nowrap;
+}
+
+.house-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.btn.xs {
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.house-remove-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.house-remove-btn:hover:not(:disabled) {
+  border-color: var(--bad);
+  color: var(--bad);
+  background: #f59a9a14;
+}
+
+.house-remove-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.house-add-panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+#opt-house-add-panel .seg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  padding: 4px;
+}
+
+#opt-house-add-panel .seg-btn {
+  padding: 6px 10px;
+  max-width: 100%;
+  white-space: normal;
+  text-align: center;
+}
+
+.house-add-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .backup-item {
@@ -754,6 +958,7 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
   padding: 8px 10px;
   background: var(--field);
   border: 1px solid var(--line);
@@ -761,10 +966,20 @@ select {
   font-size: 12px;
 }
 
+.backup-item span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.backup-item .btn {
+  flex: none;
+}
+
 /* Options footer */
 .opt-footer {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
   gap: 7px;
   padding: 2px 2px 0;
   font-size: 12px;
@@ -773,7 +988,7 @@ select {
 
 .lang-select {
   min-width: 0;
-  max-width: 220px;
+  max-width: 210px;
   flex: 0 1 auto;
   min-height: 28px;
   padding: 2px 8px;
@@ -784,21 +999,21 @@ select {
   font-size: 13px;
 }
 
-.opt-footer-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .key-box {
   display: flex;
   gap: 8px;
   align-items: center;
+  min-width: 0;
+  width: 100%;
+}
+
+.key-box .btn {
+  flex: none;
 }
 
 .text-input {
   flex: 1;
+  min-width: 0;
   min-height: 36px;
   padding: 0 10px;
   border: 1px solid var(--line);

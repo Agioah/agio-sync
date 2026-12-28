@@ -16,6 +16,7 @@ use agio_sync_core::bridge::{AppRelease, BridgeClient};
 use agio_sync_core::logging::{Logger, TraceContext};
 use serde::Serialize;
 use serde_json::json;
+use std::path::Path;
 use std::sync::PoisonError;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, Url};
@@ -310,6 +311,37 @@ fn publish(app: &AppHandle) {
 /// Minimum time between automatic startup update checks (24 hours).
 pub const STARTUP_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const LAST_CHECK_FILENAME: &str = "last-update-check";
+const POST_UPDATE_TRAY_FILENAME: &str = "post-update-tray";
+
+/// Records that the app was hidden in the tray right before installing an update so the restarted process stays in the
+/// tray instead of popping open and stealing focus.
+fn mark_post_update_tray_at(data_dir: &Path, logger: &Logger, trace: &TraceContext) {
+    let path = data_dir.join(POST_UPDATE_TRAY_FILENAME);
+    if let Err(err) = crate::fsutil::write_atomic(&path, b"1") {
+        logger.warn(
+            "update",
+            "post_update_tray_mark_failed",
+            trace,
+            0,
+            json!({ "error": err }),
+        );
+    }
+}
+
+fn clear_post_update_tray_at(data_dir: &Path) {
+    let _ = std::fs::remove_file(data_dir.join(POST_UPDATE_TRAY_FILENAME));
+}
+
+/// Consumes the post-update tray marker written before an update restart, returning whether the previous instance was
+/// in the tray.
+pub fn take_post_update_tray(data_dir: &Path) -> bool {
+    let path = data_dir.join(POST_UPDATE_TRAY_FILENAME);
+    if !path.is_file() {
+        return false;
+    }
+    let _ = std::fs::remove_file(&path);
+    true
+}
 
 /// Whether the startup update check should run given the last recorded Unix timestamp (seconds).
 pub fn should_check_on_startup(last_unix: Option<u64>, now_unix: u64) -> bool {
@@ -532,12 +564,21 @@ async fn run_install(app: &AppHandle, logger: &Logger, trace: &TraceContext) -> 
     }
 
     let install_started = Instant::now();
+    let stay_in_tray = app
+        .get_webview_window(crate::main_window::MAIN_LABEL)
+        .is_none();
+    let local_dir = crate::paths::local_dir(app).ok();
+    if stay_in_tray {
+        if let Some(dir) = local_dir.as_deref() {
+            mark_post_update_tray_at(dir, logger, trace);
+        }
+    }
     logger.info(
         "update",
         "update_install_started",
         trace,
         0,
-        json!({ "version": update.version }),
+        json!({ "version": update.version, "stay_in_tray": stay_in_tray }),
     );
     match update.download_and_install(|_, _| {}, || {}).await {
         Ok(()) => {
@@ -552,14 +593,21 @@ async fn run_install(app: &AppHandle, logger: &Logger, trace: &TraceContext) -> 
             );
             app.restart()
         }
-        Err(err) => Err(fail(
-            app,
-            logger,
-            trace,
-            "install",
-            &err.to_string(),
-            install_started,
-        )),
+        Err(err) => {
+            if stay_in_tray {
+                if let Some(dir) = local_dir.as_deref() {
+                    clear_post_update_tray_at(dir);
+                }
+            }
+            Err(fail(
+                app,
+                logger,
+                trace,
+                "install",
+                &err.to_string(),
+                install_started,
+            ))
+        }
     }
 }
 
@@ -792,5 +840,18 @@ mod tests {
             1_000_000 + STARTUP_CHECK_INTERVAL_SECS
         ));
         assert!(!should_check_on_startup(Some(2_000_000), 1_000_000));
+    }
+
+    #[test]
+    fn post_update_tray_marker_is_consumed_once() {
+        let dir =
+            std::env::temp_dir().join(format!("agio-test-post-update-tray-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        assert!(!take_post_update_tray(&dir));
+        mark_post_update_tray_at(&dir, &Logger::stdout(), &TraceContext::new());
+        assert!(take_post_update_tray(&dir));
+        assert!(!take_post_update_tray(&dir), "consumed on first read");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

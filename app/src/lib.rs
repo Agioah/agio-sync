@@ -225,7 +225,7 @@ pub fn run() {
                     .run_on_main_thread(move || tray::on_menu(&app, action));
                 return;
             }
-            main_window::show(app);
+            main_window::show(app, "second_launch");
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -341,8 +341,28 @@ pub fn run() {
                 );
             }
             tray::install(app.handle())?;
-            if !settings.start_minimized {
-                main_window::show(app.handle());
+            let autostart = instance::launched_by_autostart();
+            let show_flag = instance::launched_with_show();
+            let post_update_tray = update::take_post_update_tray(&data);
+            if instance::should_start_in_tray(
+                settings.start_minimized,
+                autostart,
+                show_flag,
+                post_update_tray,
+            ) {
+                app.state::<AppState>().logger.info(
+                    "app",
+                    "start_in_tray",
+                    &TraceContext::new(),
+                    0,
+                    serde_json::json!({
+                        "start_minimized": settings.start_minimized,
+                        "autostart": autostart,
+                        "post_update_tray": post_update_tray,
+                    }),
+                );
+            } else {
+                main_window::show(app.handle(), "start");
             }
             if settings.auto_sync {
                 background::start(app.handle())?;
@@ -359,6 +379,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::load_settings,
             commands::save_settings,
+            commands::save_realms,
             commands::detect_state,
             commands::set_ruleset,
             commands::set_manual_selection,
