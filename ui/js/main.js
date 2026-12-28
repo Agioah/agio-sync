@@ -5,7 +5,7 @@
   const { invoke, listen, t, setLanguage, reportError, showMessage, relativeTime, bindTitlebar, showView, segment } =
     window.AgioUI;
 
-  const RULESETS = ["normal", "pvp", "roleplay", "roleplay_pvp"];
+  const RULESETS = ["normal", "pvp", "roleplay", "roleplay_pvp", "hardcore"];
   const $ = (id) => document.getElementById(id);
 
   let settings = null;
@@ -320,7 +320,7 @@
       return;
     }
 
-    if (detected && detected.state === "needs-ruleset") {
+    if (detected && detected.state === "needs-ruleset" && !(settings && Array.isArray(settings.realms) && settings.realms.length > 0)) {
       showProblem({
         title: t("problem.ruleset_title"),
         body: t("problem.ruleset_body"),

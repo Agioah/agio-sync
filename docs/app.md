@@ -52,6 +52,19 @@ The uninstaller never touches your Agio addon folder inside WoW, with or without
 The app keeps copies of your Agio saved variables, so a lost or emptied file can be restored. Restoring is only
 allowed while WoW is closed, because WoW writes its data when you log out.
 
+## Multiple realms
+
+- In **Options → Auctions**, you can configure up to 4 realms (`settings.realms`), with one marked as your main realm
+  and an optional faction (`alliance` or `horde`). Older settings files are migrated automatically without asking.
+- The app uses your last played character's realm as the current realm if it is in your list; otherwise it uses your main
+  realm (falling back to the character's faction, then the realm's saved faction, then Alliance).
+- Each sync pass reads one manifest inside the same fetch window and keeps a local cache per realm. Removing a realm
+  deletes its local cache. When your saved characters change, the app swaps the active files from the local cache without
+  network requests.
+- If `Agio_Realms/Agio_Realms.toc` exists, other configured realms are written into its slots (with the main realm first
+  when another realm is current, and placeholders for unused slots). The app never creates `Agio_Realms`.
+- The bridge path serves several realms; the legacy device path (`/v1/exports/*`) is not served by the Worker.
+
 ## Updates
 
 The app never opens a dialog for an update. When a newer version is available, the main window shows one slim line

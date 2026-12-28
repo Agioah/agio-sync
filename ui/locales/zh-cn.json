@@ -152,5 +152,9 @@
   "options.houses_duplicate": "该拍卖行已在列表中。",
   "options.tab_general": "常规",
   "options.tab_houses": "拍卖行",
-  "options.tab_account": "账号"
+  "options.tab_account": "账号",
+  "options.houses_faction": "你的阵营",
+  "options.houses_max_reached": "最多 4 个拍卖行。",
+  "options.houses_status_missing": "暂无数据",
+  "options.houses_status_failed": "更新失败"
 }

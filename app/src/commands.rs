@@ -7,7 +7,7 @@ use crate::detect::{
 };
 use crate::history_pass;
 use crate::i18n;
-use crate::settings::{AppSettings, ManualSelection, SETTINGS_FILENAME};
+use crate::settings::{AppSettings, ManualSelection, SavedRealm, SETTINGS_FILENAME};
 use crate::state::{derive_state, remembered_key, AuthState, MissingReason};
 use crate::tray;
 use crate::update::{self, UpdateView};
@@ -19,7 +19,7 @@ use agio_sync_core::writer::load_etag_state;
 use chrono::Utc;
 use chrono::{DateTime, SecondsFormat};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
@@ -96,12 +96,12 @@ fn missing_reason_code(auth: &AuthState) -> Option<&'static str> {
     }
 }
 
-/// The state now: settings, the derived state, and the addon folder when one is found.
-pub fn current_state(
+/// The state now: settings, the derived state, the addon folder, and the game detection.
+pub fn scan_current_state(
     app: &AppHandle,
     logger: &Logger,
-) -> Result<(AppSettings, AuthState, AddonChoice), String> {
-    let settings = read_settings(app)?;
+) -> Result<(AppSettings, AuthState, AddonChoice, Detection), String> {
+    let mut settings = read_settings(app)?;
     let addon = detect::addon_choice(&settings.output_dir);
     let forever = addon.dir.as_deref().and_then(forever_dir_of);
     let detection = match &forever {
@@ -117,6 +117,60 @@ pub fn current_state(
             0,
             serde_json::json!({ "account": account }),
         );
+    }
+    if settings.realms.is_empty() {
+        let last_char_key = detection.character.as_ref().map(|c| c.key.as_str());
+        if let Some(migration) =
+            crate::settings::migrate_realms(&mut settings, detection.region, last_char_key)
+        {
+            settings
+                .save(&settings_path(app)?)
+                .map_err(|e| e.to_string())?;
+            logger.info(
+                "settings",
+                "realms_migrated",
+                &trace,
+                0,
+                serde_json::json!({
+                    "reason": migration.reason,
+                    "region": migration.region,
+                    "ruleset": migration.ruleset,
+                }),
+            );
+        } else if let (Some(region), Some(ch)) = (detection.region, detection.character.as_ref()) {
+            let ruleset = ch.ruleset.or_else(|| {
+                settings
+                    .remembered_rulesets
+                    .get(&remembered_key(region, &ch.key))
+                    .and_then(|raw| detect::parse_ruleset(raw))
+            });
+            if let Some(ruleset) = ruleset {
+                let faction = ch
+                    .faction
+                    .filter(|f| crate::settings::SAVED_FACTIONS.contains(f))
+                    .map(str::to_owned);
+                settings.realms = vec![SavedRealm {
+                    region: region.to_owned(),
+                    ruleset: ruleset.to_owned(),
+                    faction,
+                    primary: true,
+                }];
+                settings
+                    .save(&settings_path(app)?)
+                    .map_err(|e| e.to_string())?;
+                logger.info(
+                    "settings",
+                    "realms_migrated",
+                    &trace,
+                    0,
+                    serde_json::json!({
+                        "reason": "first_setup_auto",
+                        "region": region,
+                        "ruleset": ruleset,
+                    }),
+                );
+            }
+        }
     }
     let auth = derive_state(&detection, forever.is_some(), &settings);
     if addon.chosen_invalid {
@@ -144,12 +198,31 @@ pub fn current_state(
             "addon_source": addon.source.as_str(),
         }),
     );
+    Ok((settings, auth, addon, detection))
+}
+
+/// The state now: settings, the derived state, and the addon folder when one is found.
+pub fn current_state(
+    app: &AppHandle,
+    logger: &Logger,
+) -> Result<(AppSettings, AuthState, AddonChoice), String> {
+    let (settings, auth, addon, _detection) = scan_current_state(app, logger)?;
     Ok((settings, auth, addon))
 }
 
 #[tauri::command]
 pub fn load_settings(app: AppHandle) -> Result<AppSettings, String> {
     read_settings(&app)
+}
+
+pub fn merge_settings_preserving_realms(
+    mut incoming: AppSettings,
+    previous: Option<&AppSettings>,
+) -> AppSettings {
+    if let Some(prev) = previous {
+        incoming.realms = prev.realms.clone();
+    }
+    incoming
 }
 
 #[tauri::command]
@@ -169,6 +242,12 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String
             serde_json::json!({ "error": err }),
         );
     }
+    let mut settings = merge_settings_preserving_realms(settings, previous.as_ref().ok());
+    settings.realms = crate::settings::validate_realms(&settings.realms)?;
+    let realms_changed = previous
+        .as_ref()
+        .map(|p| p.realms != settings.realms)
+        .unwrap_or(!settings.realms.is_empty());
     // The language shown is what changes, not the stored choice: `auto` and the Windows language are the same screen.
     let language_changed = previous
         .as_ref()
@@ -181,6 +260,9 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String
         .map(|p| p.start_with_windows != settings.start_with_windows)
         .unwrap_or(true);
     settings.save(&path).map_err(|e| e.to_string())?;
+    if realms_changed {
+        apply_realm_list_change(&app, &settings);
+    }
     if autostart_changed {
         apply_autostart(&app, settings.start_with_windows)?;
     }
@@ -199,6 +281,82 @@ pub fn save_settings(app: AppHandle, settings: AppSettings) -> Result<(), String
         tray::refresh(&app);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn save_realms(app: AppHandle, realms: Vec<SavedRealm>) -> Result<AppSettings, String> {
+    let validated = crate::settings::validate_realms(&realms)?;
+    let path = settings_path(&app)?;
+    let mut settings = read_settings(&app)?;
+    settings.realms = validated;
+    settings.save(&path).map_err(|e| e.to_string())?;
+    apply_realm_list_change(&app, &settings);
+    if app.state::<AppState>().pass_gate.is_running() {
+        background::mark_rerun_pending(&app);
+    }
+    Ok(settings)
+}
+
+fn apply_realm_list_change(app: &AppHandle, settings: &AppSettings) {
+    let Some(cache_root) = background::realm_cache_root(app) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let trace = TraceContext::new();
+    let keep: Vec<(&str, &str)> = settings
+        .realms
+        .iter()
+        .map(|r| (r.region.as_str(), r.ruleset.as_str()))
+        .collect();
+    agio_sync_core::realms::prune_realm_caches(&cache_root, &keep, &state.logger, &trace);
+    if settings.realms.is_empty() {
+        return;
+    }
+    let addon = detect::addon_choice(&settings.output_dir);
+    let Some(addon_dir) = addon.dir else {
+        return;
+    };
+    let forever = forever_dir_of(&addon_dir);
+    let detection = forever.as_deref().map(scan_forever).unwrap_or_default();
+    let Some(resolved) = crate::state::resolve_current_realm(settings, &detection) else {
+        return;
+    };
+    let specs = background::build_realm_specs(settings, &detection);
+    let houses_choice =
+        crate::price_download::for_pass(&state, forever.as_deref(), &trace, "save_settings").houses;
+    let placement = agio_sync_core::realms::place_realm_from_cache(
+        &addon_dir,
+        &cache_root,
+        &specs,
+        (&resolved.realm.region, &resolved.realm.ruleset),
+        &resolved.faction,
+        houses_choice,
+        &state.logger,
+        &trace,
+    );
+    if !placement.errors.is_empty() {
+        state.logger.error(
+            "sync",
+            "realm_swap_failed",
+            &trace,
+            0,
+            serde_json::json!({
+                "region": resolved.realm.region,
+                "ruleset": resolved.realm.ruleset,
+                "faction": resolved.faction,
+                "errors": placement.errors,
+            }),
+        );
+    }
+    if placement.current_ok && placement.errors.is_empty() {
+        if let Ok(mut runtime) = state.runtime.lock() {
+            runtime.last_current_realm = Some((
+                resolved.realm.region,
+                resolved.realm.ruleset,
+                resolved.faction,
+            ));
+        }
+    }
 }
 
 #[tauri::command]
@@ -289,6 +447,14 @@ pub fn set_ruleset(
     settings
         .remembered_rulesets
         .insert(remembered_key(&region, key), ruleset.clone());
+    if settings.realms.is_empty() {
+        settings.realms.push(SavedRealm {
+            region: region.clone(),
+            ruleset: ruleset.clone(),
+            faction: None,
+            primary: true,
+        });
+    }
     settings.save(&path).map_err(|e| e.to_string())?;
     state.logger.info(
         "detect",
@@ -376,8 +542,9 @@ pub fn set_manual_selection(
 /// One sync pass now, for the house the detection (or the manual choice) gives.
 #[tauri::command]
 pub async fn sync_now(app: AppHandle) -> Result<SyncNowResult, String> {
+    let pass_app = app.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
-        background::run_pass(&app, ScheduleMode::Once)
+        background::run_pass(&pass_app, ScheduleMode::Once)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -387,12 +554,45 @@ pub async fn sync_now(app: AppHandle) -> Result<SyncNowResult, String> {
             error: report.error,
             already_running: false,
         },
-        None => SyncNowResult {
-            ok: true,
-            error: None,
-            already_running: true,
-        },
+        None => {
+            background::mark_rerun_pending(&app);
+            SyncNowResult {
+                ok: true,
+                error: None,
+                already_running: true,
+            }
+        }
     })
+}
+
+/// Sync outcome of one configured realm in the last pass.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RealmSyncStatusDto {
+    pub region: String,
+    pub ruleset: String,
+    pub status: &'static str,
+    pub error: Option<String>,
+}
+
+/// Derives a configured realm's display status from its last pass outcome and local cache presence.
+pub fn derive_realm_status(
+    cache_root: Option<&Path>,
+    region: &str,
+    ruleset: &str,
+    last_status: Option<&RealmSyncStatusDto>,
+) -> RealmSyncStatusDto {
+    if let Some(s) = last_status.filter(|s| s.status == "failed" || s.status == "missing") {
+        return s.clone();
+    }
+    let has_cache = cache_root.is_some_and(|root| {
+        agio_sync_core::realms::realm_houses_cache_path(root, region, ruleset).is_file()
+    });
+    RealmSyncStatusDto {
+        region: region.to_owned(),
+        ruleset: ruleset.to_owned(),
+        status: if has_cache { "ok" } else { "missing" },
+        error: None,
+    }
 }
 
 /// What the main window shows about the auto-sync and the last pass.
@@ -409,6 +609,7 @@ pub struct RuntimeStatusDto {
     pub update: UpdateView,
     /// The guest access of this PC (fetches left, next automatic update), `None` for an activation key. See `guest`.
     pub guest: Option<crate::guest::GuestView>,
+    pub realm_statuses: Vec<RealmSyncStatusDto>,
 }
 
 /// The app's name and version, for the label at the bottom of the settings view.
@@ -453,8 +654,8 @@ pub fn get_runtime_status(
     state: State<'_, AppState>,
 ) -> Result<RuntimeStatusDto, String> {
     // The addon folder of the last pass, or the one detection finds when no pass ran since the start.
-    let detected = match read_settings(&app) {
-        Ok(settings) => effective_addon_dir(&settings.output_dir),
+    let settings = match read_settings(&app) {
+        Ok(settings) => Some(settings),
         Err(err) => {
             state.logger.warn(
                 "app",
@@ -466,6 +667,9 @@ pub fn get_runtime_status(
             None
         }
     };
+    let detected = settings
+        .as_ref()
+        .and_then(|s| effective_addon_dir(&s.output_dir));
     let runtime = state
         .runtime
         .lock()
@@ -486,6 +690,22 @@ pub fn get_runtime_status(
         }),
         _ => None,
     };
+    let cache_root = background::realm_cache_root(&app);
+    let realm_statuses = settings
+        .as_ref()
+        .map(|s| {
+            s.realms
+                .iter()
+                .map(|r| {
+                    let last_status = runtime
+                        .realm_statuses
+                        .iter()
+                        .find(|st| st.region == r.region && st.ruleset == r.ruleset);
+                    derive_realm_status(cache_root.as_deref(), &r.region, &r.ruleset, last_status)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(RuntimeStatusDto {
         running,
         interval_minutes: background::AUTO_SYNC_MINUTES,
@@ -498,6 +718,7 @@ pub fn get_runtime_status(
             .guest
             .as_ref()
             .map(|state| crate::guest::GuestView::from_state(state, chrono::Utc::now())),
+        realm_statuses,
     })
 }
 /// Turns the auto-sync on or off, persists it, and starts or stops the background thread. Used by the commands and by
@@ -978,5 +1199,104 @@ mod detect_state_contract_tests {
             json.get("addon").is_none(),
             "the wrapper must not appear in the JSON"
         );
+    }
+}
+
+#[cfg(test)]
+mod realm_status_and_settings_tests {
+    use super::*;
+
+    #[test]
+    fn derive_realm_status_uses_cache_and_preserves_failures() {
+        let dir =
+            std::env::temp_dir().join(format!("agio-test-realm-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // No cache -> missing
+        assert_eq!(
+            derive_realm_status(Some(&dir), "us", "normal", None),
+            RealmSyncStatusDto {
+                region: "us".to_owned(),
+                ruleset: "normal".to_owned(),
+                status: "missing",
+                error: None,
+            }
+        );
+
+        // New realm after restart (no cache_root / no file) -> missing
+        assert_eq!(
+            derive_realm_status(None, "eu", "pvp", None).status,
+            "missing"
+        );
+
+        // Cache present -> ok
+        let cache_file = agio_sync_core::realms::realm_houses_cache_path(&dir, "us", "normal");
+        std::fs::create_dir_all(cache_file.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&cache_file, b"-- houses").expect("write cache");
+        assert_eq!(
+            derive_realm_status(Some(&dir), "us", "normal", None),
+            RealmSyncStatusDto {
+                region: "us".to_owned(),
+                ruleset: "normal".to_owned(),
+                status: "ok",
+                error: None,
+            }
+        );
+
+        // Failed or missing from last pass preserved even when cache exists
+        let failed = RealmSyncStatusDto {
+            region: "us".to_owned(),
+            ruleset: "normal".to_owned(),
+            status: "failed",
+            error: Some("503".to_owned()),
+        };
+        assert_eq!(
+            derive_realm_status(Some(&dir), "us", "normal", Some(&failed)),
+            failed
+        );
+
+        let missing = RealmSyncStatusDto {
+            region: "us".to_owned(),
+            ruleset: "normal".to_owned(),
+            status: "missing",
+            error: None,
+        };
+        assert_eq!(
+            derive_realm_status(Some(&dir), "us", "normal", Some(&missing)),
+            missing
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_settings_preserving_realms_keeps_existing_realms_on_stale_save() {
+        let previous = AppSettings {
+            realms: vec![
+                SavedRealm {
+                    region: "us".to_owned(),
+                    ruleset: "normal".to_owned(),
+                    faction: Some("horde".to_owned()),
+                    primary: true,
+                },
+                SavedRealm {
+                    region: "eu".to_owned(),
+                    ruleset: "pvp".to_owned(),
+                    faction: None,
+                    primary: false,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let incoming = AppSettings {
+            language: "en".to_owned(),
+            realms: Vec::new(),
+            ..Default::default()
+        };
+
+        let merged = merge_settings_preserving_realms(incoming, Some(&previous));
+        assert_eq!(merged.language, "en");
+        assert_eq!(merged.realms, previous.realms);
     }
 }

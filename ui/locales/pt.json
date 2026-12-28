@@ -152,5 +152,9 @@
   "options.houses_duplicate": "Esta casa de leilões já está na lista.",
   "options.tab_general": "Geral",
   "options.tab_houses": "Leilões",
-  "options.tab_account": "Conta"
+  "options.tab_account": "Conta",
+  "options.houses_faction": "Sua facção",
+  "options.houses_max_reached": "Máximo de 4 casas de leilão.",
+  "options.houses_status_missing": "Sem dados ainda",
+  "options.houses_status_failed": "Falha ao atualizar"
 }

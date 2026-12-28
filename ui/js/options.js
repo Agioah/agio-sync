@@ -5,8 +5,10 @@
   const { invoke, t, setLanguage, reportError, showMessage, formatDateTime, segment } = window.AgioUI;
   const $ = (id) => document.getElementById(id);
 
-  const HOUSE_REGIONS = ["eu", "us"];
+  const HOUSE_REGIONS = ["eu", "us", "kr", "tw"];
   const HOUSE_RULESETS = ["normal", "pvp", "roleplay", "roleplay_pvp", "hardcore"];
+  const HOUSE_FACTIONS = ["alliance", "horde"];
+  const MAX_REALMS = 4;
   const TAB_ALIASES = {
     general: "general",
     window: "general",
@@ -20,10 +22,12 @@
   let settings = null;
   let detected = null;
   let account = null;
+  let realmStatuses = [];
   let backupsOpen = false;
   let addOpen = false;
   let draftRegion = "eu";
   let draftRuleset = "normal";
+  let draftFaction = "alliance";
   let activeTab = "general";
 
   function selectTab(rawTab, { focus = false } = {}) {
@@ -101,17 +105,23 @@
       const list = settings.realms.map((r) => ({
         region: r.region,
         ruleset: r.ruleset,
+        faction: r.faction || "alliance",
         primary: !!r.primary,
       }));
       if (!list.some((r) => r.primary)) list[0].primary = true;
       return list;
     }
+    const fallbackFaction =
+      (settings.manual_selection && settings.manual_selection.faction) ||
+      (detected && detected.faction) ||
+      "alliance";
+    const faction = fallbackFaction === "horde" ? "horde" : "alliance";
     const base =
       settings.manual_selection && settings.manual_selection.region && settings.manual_selection.ruleset
-        ? { region: settings.manual_selection.region, ruleset: settings.manual_selection.ruleset, primary: true }
+        ? { region: settings.manual_selection.region, ruleset: settings.manual_selection.ruleset, faction, primary: true }
         : detected && detected.region && detected.ruleset
-          ? { region: detected.region, ruleset: detected.ruleset, primary: true }
-          : { region: "eu", ruleset: "normal", primary: true };
+          ? { region: detected.region, ruleset: detected.ruleset, faction, primary: true }
+          : { region: "eu", ruleset: "normal", faction: "alliance", primary: true };
     return [base];
   }
 
@@ -120,19 +130,36 @@
   }
 
   async function saveRealms(nextRealms) {
-    const primary = nextRealms.find((r) => r.primary) || nextRealms[0];
-    const faction = (settings.manual_selection && settings.manual_selection.faction) || "alliance";
-    const selection = { region: primary.region, ruleset: primary.ruleset, faction };
-    await save({ realms: nextRealms, manual_selection: selection });
-    await invoke("set_manual_selection", selection).catch((err) => reportError("set_manual_selection", err));
+    try {
+      const updated = await invoke("save_realms", { realms: nextRealms });
+      settings = updated;
+    } catch (err) {
+      reportError("save_realms", err);
+      showMessage($("opt-message"), String(err), "error");
+      return;
+    }
     renderHouse();
+    invoke("get_runtime_status")
+      .then((rt) => {
+        realmStatuses = (rt && rt.realm_statuses) || [];
+        renderHouse();
+      })
+      .catch((err) => reportError("get_runtime_status", err));
+    invoke("sync_now").catch((err) => reportError("sync_now", err));
   }
 
   function renderAddHousePanel() {
+    const atLimit = getRealms().length >= MAX_REALMS;
+    if (atLimit) addOpen = false;
     const panel = $("opt-house-add-panel");
     const addBtn = $("btn-opt-add-house");
+    const maxNote = $("opt-house-max-note");
     panel.classList.toggle("hidden", !addOpen);
-    addBtn.disabled = addOpen;
+    addBtn.disabled = atLimit || addOpen;
+    if (maxNote) {
+      maxNote.classList.toggle("hidden", !atLimit);
+      maxNote.textContent = atLimit ? t("options.houses_max_reached") : "";
+    }
     if (!addOpen) {
       showMessage($("opt-house-add-error"), "");
       return;
@@ -147,6 +174,18 @@
       showMessage($("opt-house-add-error"), "");
       renderAddHousePanel();
     });
+    segment($("opt-add-factions"), "faction", HOUSE_FACTIONS, draftFaction, (faction) => {
+      draftFaction = faction;
+      showMessage($("opt-house-add-error"), "");
+      renderAddHousePanel();
+    });
+  }
+
+  function realmStatusText(realm) {
+    const entry = realmStatuses.find((s) => s.region === realm.region && s.ruleset === realm.ruleset);
+    if (!entry || entry.status === "missing") return t("options.houses_status_missing");
+    if (entry.status === "failed") return t("options.houses_status_failed");
+    return "";
   }
 
   function renderHouse() {
@@ -155,7 +194,6 @@
     const primary = realms.find((r) => r.primary) || realms[0];
     $("opt-house-value").textContent = t("options.houses_primary_value", { house: formatHouseLabel(primary) });
 
-    const factionSub = `${t("faction.alliance")} · ${t("faction.horde")} · ${t("faction.neutral")}`;
     const canRemove = realms.length > 1;
 
     const items = realms.map((realm, index) => {
@@ -182,7 +220,9 @@
 
       const sub = document.createElement("span");
       sub.className = "house-item-sub";
-      sub.textContent = factionSub;
+      const factionLabel = t("faction." + (realm.faction || "alliance"));
+      const statusText = realmStatusText(realm);
+      sub.textContent = statusText ? `${factionLabel} · ${statusText}` : factionLabel;
 
       meta.append(head, sub);
 
@@ -315,9 +355,11 @@
     });
 
     $("btn-opt-add-house").addEventListener("click", () => {
+      if (getRealms().length >= MAX_REALMS) return;
       addOpen = true;
       draftRegion = "eu";
       draftRuleset = "normal";
+      draftFaction = "alliance";
       showMessage($("opt-house-add-error"), "");
       renderAddHousePanel();
     });
@@ -329,13 +371,17 @@
 
     $("btn-opt-house-confirm").addEventListener("click", async () => {
       const realms = getRealms();
+      if (realms.length >= MAX_REALMS) {
+        renderAddHousePanel();
+        return;
+      }
       const duplicate = realms.some((r) => r.region === draftRegion && r.ruleset === draftRuleset);
       if (duplicate) {
         showMessage($("opt-house-add-error"), t("options.houses_duplicate"), "error");
         return;
       }
       addOpen = false;
-      const next = [...realms, { region: draftRegion, ruleset: draftRuleset, primary: false }];
+      const next = [...realms, { region: draftRegion, ruleset: draftRuleset, faction: draftFaction, primary: false }];
       await saveRealms(next);
     });
 
@@ -445,21 +491,35 @@
   async function open(tab) {
     if (!bound) {
       bindEvents();
+      window.AgioUI.listen("sync-finished", async () => {
+        try {
+          const rt = await invoke("get_runtime_status");
+          realmStatuses = (rt && rt.realm_statuses) || [];
+          if (settings) renderHouse();
+        } catch (err) {
+          reportError("get_runtime_status", err);
+        }
+      });
       bound = true;
     }
     addOpen = false;
     selectTab(tab || activeTab);
     showMessage($("opt-message"), "");
-    const [s, d, a, info, lang] = await Promise.all([
+    const [s, d, a, info, lang, rt] = await Promise.all([
       invoke("load_settings"),
       invoke("detect_state"),
       invoke("get_account_status"),
       invoke("get_app_info"),
       invoke("get_language"),
+      invoke("get_runtime_status").catch((err) => {
+        reportError("get_runtime_status", err);
+        return null;
+      }),
     ]);
     settings = s;
     detected = d;
     account = a;
+    realmStatuses = (rt && rt.realm_statuses) || [];
     $("app-version").textContent = `v${info.version}`;
     renderLanguage(lang);
     renderAll();

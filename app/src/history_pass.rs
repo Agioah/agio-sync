@@ -943,6 +943,7 @@ pub fn start_watching(app: &AppHandle) {
         tauri::async_runtime::spawn_blocking(move || {
             let state = app.state::<AppState>();
             crate::backup::after_save(&app, &state.logger, &path);
+            swap_realm_on_save(&app, &state);
             let _ = run(&app, "saved_variables");
             crate::share_pass::run(&app, "saved_variables");
         });
@@ -967,6 +968,90 @@ pub fn start_watching(app: &AppHandle) {
             0,
             serde_json::json!({ "error": err }),
         ),
+    }
+}
+
+/// Immediately swaps cached realm files into the addon folder (no network) when `Agio.lua` changes to a character
+/// whose resolved `(region, ruleset, faction)` differs from `Runtime.last_current_realm`.
+fn swap_realm_on_save(app: &AppHandle, state: &AppState) {
+    let logger = &state.logger;
+    let trace = TraceContext::new();
+    let Ok(settings) = crate::commands::read_settings(app) else {
+        return;
+    };
+    if settings.realms.is_empty() {
+        return;
+    }
+    let Some(addon_dir) = crate::detect::addon_choice(&settings.output_dir).dir else {
+        return;
+    };
+    let Some(forever) = crate::detect::forever_dir_of(&addon_dir) else {
+        return;
+    };
+    let detection = crate::detect::scan_forever(&forever);
+    let Some(resolved) = crate::state::resolve_current_realm(&settings, &detection) else {
+        return;
+    };
+    let next = (
+        resolved.realm.region.clone(),
+        resolved.realm.ruleset.clone(),
+        resolved.faction.clone(),
+    );
+    let changed = match state.runtime.lock() {
+        Ok(runtime) => runtime.last_current_realm.as_ref() != Some(&next),
+        Err(_) => return,
+    };
+    if !changed {
+        return;
+    }
+    let Some(cache_root) = crate::background::realm_cache_root(app).filter(|p| p.exists()) else {
+        return;
+    };
+    let specs = crate::background::build_realm_specs(&settings, &detection);
+    let houses_choice =
+        price_download::for_pass(state, Some(forever.as_path()), &trace, "watch_swap").houses;
+    let placement = agio_sync_core::realms::place_realm_from_cache(
+        &addon_dir,
+        &cache_root,
+        &specs,
+        (&next.0, &next.1),
+        &next.2,
+        houses_choice,
+        logger,
+        &trace,
+    );
+    if !placement.errors.is_empty() {
+        logger.error(
+            "sync",
+            "realm_swap_failed",
+            &trace,
+            0,
+            serde_json::json!({
+                "region": next.0,
+                "ruleset": next.1,
+                "faction": next.2,
+                "errors": placement.errors,
+            }),
+        );
+    }
+    if placement.any_written {
+        logger.info(
+            "sync",
+            "realm_swapped_from_cache",
+            &trace,
+            0,
+            serde_json::json!({
+                "region": next.0,
+                "ruleset": next.1,
+                "faction": next.2,
+                "reason": resolved.reason,
+            }),
+        );
+    }
+    if placement.current_ok && placement.errors.is_empty() {
+        if let Ok(mut runtime) = state.runtime.lock() {
+            runtime.last_current_realm = Some(next);
+        }
     }
 }
 
