@@ -134,5 +134,9 @@
   "update.available": "Agio Sync 새 버전({version})이 있습니다.",
   "wizard.guest_limit": "키가 없어도 하루에 몇 번 시세를 업데이트할 수 있습니다.",
   "options.language": "언어",
-  "options.language_auto": "자동 (Windows 언어)"
+  "options.language_auto": "자동 (Windows 언어)",
+  "general.start_minimized": "최소화하여 시작",
+  "general.start_minimized_desc": "트레이에 숨겨진 상태로 시작하고 백그라운드에서 동기화합니다.",
+  "signin.service_error_title": "서비스 문제",
+  "signin.service_error_body": "지금은 로그인할 수 없습니다. 나중에 다시 시도하세요."
 }

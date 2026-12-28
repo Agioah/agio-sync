@@ -134,5 +134,9 @@
   "update.available": "Agio Sync 有新版本可用 ({version})。",
   "wizard.guest_limit": "没有密钥也可以每天更新几次价格。",
   "options.language": "语言",
-  "options.language_auto": "自动（Windows 语言）"
+  "options.language_auto": "自动（Windows 语言）",
+  "general.start_minimized": "启动时最小化",
+  "general.start_minimized_desc": "应用将在托盘中隐藏启动并在后台同步。",
+  "signin.service_error_title": "服务问题",
+  "signin.service_error_body": "暂时无法登录，请稍后再试。"
 }

@@ -262,6 +262,21 @@
       });
       return;
     }
+    if (uiMode === "signin-service-error") {
+      showProblem({
+        icon: "clock",
+        title: t("signin.service_error_title"),
+        body: t("signin.service_error_body"),
+        primaryText: t("signin.retry"),
+        onPrimary: startLink,
+        secondaryText: t("signin.cancel"),
+        onSecondary: () => {
+          uiMode = "auto";
+          render();
+        },
+      });
+      return;
+    }
 
     if (runtime && runtime.update && runtime.update.status === "required") {
       showProblem({
@@ -367,6 +382,8 @@
         uiMode = "signin-max-devices";
       } else if (account.link_state === "offline") {
         uiMode = "signin-offline";
+      } else if (account.link_state === "service_error") {
+        uiMode = "signin-service-error";
       }
     }
     render();
@@ -451,6 +468,7 @@
     guest_limit: "signin-guest-limit",
     refused: "signin-refused",
     unauthorized: "signin-refused",
+    service_error: "signin-service-error",
   };
 
   // Every sign-in button starts here: the PC registers as a guest when it has no token, asks for a code and waits for
@@ -493,6 +511,10 @@
             // The Rust side could not reach the Vault for its polls: the same screen as a failed start.
             stopPolling();
             uiMode = "signin-offline";
+            render();
+          } else if (status.state === "service_error") {
+            stopPolling();
+            uiMode = "signin-service-error";
             render();
           } else if (status.state === "idle") {
             // The sign in ended on the Rust side without a result here: this PC was removed on the account page.

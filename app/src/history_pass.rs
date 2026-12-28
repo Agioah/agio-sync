@@ -938,10 +938,14 @@ pub fn start_watching(app: &AppHandle) {
     };
     let app_for_events = app.clone();
     match crate::watcher::start(&root, logger.clone(), move |path| {
-        let state = app_for_events.state::<AppState>();
-        crate::backup::after_save(&app_for_events, &state.logger, &path);
-        let _ = run(&app_for_events, "saved_variables");
-        crate::share_pass::run(&app_for_events, "saved_variables");
+        let app = app_for_events.clone();
+        // Offload backup + network passes so the watcher thread stays responsive for other accounts' events.
+        tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            crate::backup::after_save(&app, &state.logger, &path);
+            let _ = run(&app, "saved_variables");
+            crate::share_pass::run(&app, "saved_variables");
+        });
     }) {
         Ok(handle) => {
             match state.watch.lock() {

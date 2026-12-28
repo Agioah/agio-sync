@@ -134,5 +134,9 @@
   "update.available": "Neue Version von Agio Sync verfügbar ({version}).",
   "wizard.guest_limit": "Ohne Schlüssel kannst du die Preise mehrmals täglich aktualisieren.",
   "options.language": "Sprache",
-  "options.language_auto": "Automatisch (Windows-Sprache)"
+  "options.language_auto": "Automatisch (Windows-Sprache)",
+  "general.start_minimized": "Minimiert starten",
+  "general.start_minimized_desc": "Die App startet ausgeblendet im Infobereich und synchronisiert im Hintergrund.",
+  "signin.service_error_title": "Dienstproblem",
+  "signin.service_error_body": "Anmeldung derzeit nicht möglich. Versuche es später erneut."
 }

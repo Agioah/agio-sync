@@ -135,7 +135,9 @@
             ? "max_devices"
             : state === "signin-offline"
               ? "offline"
-              : null,
+              : state === "signin-service-error"
+                ? "service_error"
+                : null,
     link_code: state === "signin-waiting" ? "ABCD-2345" : null,
   };
 
@@ -278,6 +280,7 @@
         "signin-rate-limited": "rate_limited",
         "signin-guest-limit": "guest_limit",
         "signin-refused": "refused",
+        "signin-service-error": "service_error",
       };
       if (refusals[state]) {
         return { code: null, expires_in: null, poll_seconds: null, error: refusals[state], browser_opened: false };
@@ -346,7 +349,7 @@
   window.AGIO_CHANNEL = "prod";
   if (state === "options") {
     window.AGIO_INITIAL_VIEW = { view: "options" };
-  } else if (["signin-done", "signin-has-key", "signin-rate-limited", "signin-guest-limit", "signin-refused"].includes(state)) {
+  } else if (["signin-done", "signin-has-key", "signin-rate-limited", "signin-guest-limit", "signin-refused", "signin-service-error"].includes(state)) {
     window.AGIO_INITIAL_VIEW = { view: "main", mode: state };
   }
 })();

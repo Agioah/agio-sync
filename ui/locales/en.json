@@ -134,5 +134,9 @@
   "update.available": "New version of Agio Sync available ({version}).",
   "wizard.guest_limit": "Without a key you can update prices a few times a day.",
   "options.language": "Language",
-  "options.language_auto": "Automatic (Windows language)"
+  "options.language_auto": "Automatic (Windows language)",
+  "general.start_minimized": "Start minimized",
+  "general.start_minimized_desc": "The app starts hidden in the tray and syncs in the background.",
+  "signin.service_error_title": "Service problem",
+  "signin.service_error_body": "Could not sign in right now. Try again later."
 }

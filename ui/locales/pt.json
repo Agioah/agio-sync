@@ -134,5 +134,9 @@
   "update.available": "Nova versão do Agio Sync disponível ({version}).",
   "wizard.guest_limit": "Sem chave você pode atualizar os preços algumas vezes ao dia.",
   "options.language": "Idioma",
-  "options.language_auto": "Automático (idioma do Windows)"
+  "options.language_auto": "Automático (idioma do Windows)",
+  "general.start_minimized": "Iniciar minimizado",
+  "general.start_minimized_desc": "O app inicia oculto na bandeja e sincroniza em segundo plano.",
+  "signin.service_error_title": "Problema no serviço",
+  "signin.service_error_body": "Não foi possível entrar agora. Tente novamente mais tarde."
 }

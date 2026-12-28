@@ -39,18 +39,31 @@ pub fn tab_from(raw: Option<&str>) -> &'static str {
 }
 
 /// Shows the main window on the dashboard, creating it when it does not exist. Never blocks.
-pub fn show(app: &AppHandle) {
-    present(app, View::Main);
+pub fn show(app: &AppHandle, origin: &'static str) {
+    present(app, View::Main, origin);
 }
 
 /// Shows the main window on the Options view (tray "Options..."), creating the window when needed. Never blocks.
-pub fn show_options(app: &AppHandle, tab: Option<String>) {
-    present(app, View::Options(tab));
+pub fn show_options(app: &AppHandle, tab: Option<String>, origin: &'static str) {
+    present(app, View::Options(tab), origin);
 }
 
-fn present(app: &AppHandle, view: View) {
+fn present(app: &AppHandle, view: View, origin: &'static str) {
     let logger = app.state::<AppState>().logger.clone();
-    if let Some(window) = app.get_webview_window(MAIN_LABEL) {
+    let existing = app.get_webview_window(MAIN_LABEL);
+    let existed = existing.is_some();
+    logger.info(
+        "app",
+        "main_window_present",
+        &TraceContext::new(),
+        0,
+        serde_json::json!({
+            "origin": origin,
+            "existed": existed,
+            "options": matches!(view, View::Options(_)),
+        }),
+    );
+    if let Some(window) = existing {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -62,7 +75,7 @@ fn present(app: &AppHandle, view: View) {
                 "options_requested",
                 &TraceContext::new(),
                 0,
-                serde_json::json!({ "tab": tab, "created": false }),
+                serde_json::json!({ "tab": tab, "created": false, "origin": origin }),
             );
         }
         return;
@@ -81,7 +94,10 @@ fn present(app: &AppHandle, view: View) {
                     "main_window_created",
                     &TraceContext::new(),
                     0,
-                    serde_json::json!({ "options": matches!(view, View::Options(_)) }),
+                    serde_json::json!({
+                        "origin": origin,
+                        "options": matches!(view, View::Options(_)),
+                    }),
                 );
             }
             Err(err) => logger.error(
@@ -89,7 +105,7 @@ fn present(app: &AppHandle, view: View) {
                 "main_window_not_created",
                 &TraceContext::new(),
                 0,
-                serde_json::json!({ "error": err.to_string() }),
+                serde_json::json!({ "origin": origin, "error": err.to_string() }),
             ),
         }
     });

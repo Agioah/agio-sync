@@ -134,5 +134,9 @@
   "update.available": "Agio Sync 有新版本可用 ({version})。",
   "wizard.guest_limit": "沒有金鑰也可以每天更新幾次價格。",
   "options.language": "語言",
-  "options.language_auto": "自動（Windows 語言）"
+  "options.language_auto": "自動（Windows 語言）",
+  "general.start_minimized": "啟動時最小化",
+  "general.start_minimized_desc": "應用程式會在系統匣中隱藏啟動並於背景同步。",
+  "signin.service_error_title": "服務問題",
+  "signin.service_error_body": "目前無法登入，請稍後再試。"
 }

@@ -331,9 +331,9 @@ pub fn on_menu(app: &AppHandle, id: &str) {
         serde_json::json!({ "item": id }),
     );
     match id {
-        "open" => crate::main_window::show(app),
+        "open" => crate::main_window::show(app, "tray_menu"),
         // Runs on the main thread; the window is built on an async task (see main_window::show_options).
-        "options" => crate::main_window::show_options(app, None),
+        "options" => crate::main_window::show_options(app, None, "tray_menu"),
         "sync_now" => {
             let app = app.clone();
             std::thread::spawn(move || {
@@ -393,7 +393,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
                 ..
             } = event
             {
-                crate::main_window::show(tray.app_handle());
+                crate::main_window::show(tray.app_handle(), "tray_click");
             }
         });
     if let Some(icon) = status_icon(app, TrayStatus::UpToDate) {

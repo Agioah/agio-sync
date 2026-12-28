@@ -743,8 +743,9 @@ fn restore_now(app: &AppHandle, account_id: &str, file: &str) -> RestoreResultDt
         let live = backup::live_file_for(&forever, account_id)
             .ok_or_else(|| RestoreError::Io("no account folder".to_owned()))?;
         let root = backup::backups_root(app).map_err(RestoreError::Io)?;
-        let wow = wow::wow_running(&forever).map_err(RestoreError::Io)?;
-        backup::restore(&root.join(account_id), file, &live, Utc::now(), wow)
+        backup::restore(&root.join(account_id), file, &live, Utc::now(), || {
+            wow::wow_running(&forever)
+        })
     })();
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match &outcome {

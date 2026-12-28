@@ -5,7 +5,7 @@ use crate::commands::current_state;
 use crate::guest::{self, GuestState, GuestView};
 use crate::AppState;
 use agio_sync_core::api::{ApiError, PricebookClient};
-use agio_sync_core::bridge::{BridgeSyncReport, HousesSyncReport};
+use agio_sync_core::bridge::{ensure_local_addon_files, BridgeSyncReport, HousesSyncReport};
 use agio_sync_core::config::{ScheduleMode, SecretToken, SyncTarget};
 use agio_sync_core::download_choice::HouseChoice;
 use agio_sync_core::layout::{AddonFile, OutputLayout};
@@ -120,13 +120,26 @@ impl PassReport {
         }
     }
 
-    /// The `last_result` of `pricebook_status.lua`: `ok` (new data), `not_modified`, or `error`.
+    /// The `last_result` of `pricebook_status.lua`: `ok` (new data), `not_modified`, `waiting`, `setup_pending`, or
+    /// `error`.
     pub fn last_result(&self) -> &'static str {
-        match (self.ok, self.synced > 0) {
-            (false, _) => "error",
-            (true, true) => "ok",
-            (true, false) => "not_modified",
+        if !self.ok {
+            "error"
+        } else if self.setup_pending.is_some() {
+            "setup_pending"
+        } else if self.fetch_wait_until.is_some() {
+            "waiting"
+        } else if self.synced > 0 {
+            "ok"
+        } else {
+            "not_modified"
         }
+    }
+
+    /// True when the pass actually performed a remote check against the Vault (not skipped for `waiting` or
+    /// `setup_pending`).
+    pub fn had_remote_check(&self) -> bool {
+        self.setup_pending.is_none() && self.fetch_wait_until.is_none()
     }
 }
 
@@ -150,6 +163,9 @@ pub struct Runtime {
     pub last_out_dir: Option<PathBuf>,
     /// Unix seconds of the last bridge pass that wrote new content (0 until one did).
     pub bridge_last_sync_unix: i64,
+    /// Unix seconds and UTC timestamp of the last bridge pass that actually contacted the Vault.
+    pub bridge_last_check_unix: i64,
+    pub bridge_last_check_utc: String,
     /// What the Vault said about this PC's guest access, when it is a guest. `None` for an activation key.
     pub guest: Option<GuestState>,
 }
@@ -202,8 +218,17 @@ fn guest_gated_sync(
     automatic: bool,
     trace: &TraceContext,
 ) -> Result<Turn, ApiError> {
+    let active_has_data = ensure_local_addon_files(
+        out_dir,
+        target.region(),
+        target.ruleset(),
+        faction,
+        houses,
+        logger,
+        trace,
+    );
     if let Some(state) = guest_state(app) {
-        if let Some(until) = guest::wait_until(Utc::now(), &state, automatic) {
+        if let Some(until) = guest::wait_until(Utc::now(), &state, automatic && active_has_data) {
             return Ok(Turn::Waiting(until));
         }
     }
@@ -219,7 +244,18 @@ fn guest_gated_sync(
     }
     let state = guest::state_from_access(manifest.access.as_ref());
     set_guest(app, state.clone());
-    if let Some(until) = state.and_then(|state| guest::wait_until(Utc::now(), &state, automatic)) {
+    let active_has_data = ensure_local_addon_files(
+        out_dir,
+        target.region(),
+        target.ruleset(),
+        faction,
+        houses,
+        logger,
+        trace,
+    );
+    if let Some(until) =
+        state.and_then(|state| guest::wait_until(Utc::now(), &state, automatic && active_has_data))
+    {
         return Ok(Turn::Waiting(until));
     }
     client
@@ -647,13 +683,14 @@ fn log_houses(
 }
 
 /// The `pricebook_status.lua` of a bridge pass: `running` while the auto-sync runs, `stopped` otherwise, `error`
-/// when the pass failed. `last_sync_unix` is the time of the last pass that wrote new content.
-pub fn bridge_status(
+/// when the pass failed. `last_sync_unix` is the time of the last pass that wrote new content, and `last_check` is the
+/// `(unix, utc)` of the last pass that contacted the Vault (preserved when no remote request occurred).
+pub fn bridge_status_with_check(
     report: &PassReport,
     houses: Option<&HousesSyncReport>,
     running: bool,
     last_sync_unix: i64,
-    now: DateTime<Utc>,
+    last_check: (i64, String),
 ) -> ClientStatus {
     let (houses_synced, houses_not_modified) = match houses {
         Some(h) if h.changed => (h.houses, 0),
@@ -674,8 +711,8 @@ pub fn bridge_status(
         } else {
             0
         },
-        last_check_unix: now.timestamp(),
-        last_check_utc: timestamp(now),
+        last_check_unix: last_check.0,
+        last_check_utc: last_check.1,
         last_sync_unix,
         last_result: report.last_result(),
         houses_synced,
@@ -684,8 +721,47 @@ pub fn bridge_status(
     }
 }
 
+#[cfg(test)]
+pub fn bridge_status(
+    report: &PassReport,
+    houses: Option<&HousesSyncReport>,
+    running: bool,
+    last_sync_unix: i64,
+    now: DateTime<Utc>,
+) -> ClientStatus {
+    let last_check = if report.had_remote_check() {
+        (now.timestamp(), timestamp(now))
+    } else {
+        (0, String::new())
+    };
+    bridge_status_with_check(report, houses, running, last_sync_unix, last_check)
+}
+
+fn read_existing_last_check(out_dir: &Path) -> (i64, String) {
+    let Ok(text) = std::fs::read_to_string(OutputLayout::detect(out_dir).path(AddonFile::Status))
+    else {
+        return (0, String::new());
+    };
+    let mut unix = 0i64;
+    let mut utc = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("last_check_unix = ") {
+            if let Ok(parsed) = rest.trim_end_matches(',').parse::<i64>() {
+                unix = parsed;
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("last_check_utc = \"") {
+            if let Some(val) = rest.strip_suffix("\",") {
+                utc = val.to_owned();
+            }
+        }
+    }
+    (unix, utc)
+}
+
 /// Writes the status after a bridge pass (see [`bridge_status`]). The time of the last new content is kept in the
-/// runtime, or read from the files when the app has not seen one yet.
+/// runtime, or read from the files when the app has not seen one yet; `last_check_unix` is preserved when no remote
+/// check occurred.
 fn write_bridge_status(
     app: &AppHandle,
     out_dir: &Path,
@@ -696,18 +772,41 @@ fn write_bridge_status(
     let logger = &state.logger;
     let now = Utc::now();
     let changed = report.ok && (report.synced > 0);
-    let (running, last_sync_unix) = match lock_runtime(&state, logger) {
+    let remote_checked = report.had_remote_check();
+    let (running, last_sync_unix, last_check) = match lock_runtime(&state, logger) {
         Some(mut runtime) => {
             if changed {
                 runtime.bridge_last_sync_unix = now.timestamp();
             } else if runtime.bridge_last_sync_unix == 0 {
                 runtime.bridge_last_sync_unix = last_sync_unix_of(out_dir, logger);
             }
-            (runtime.runner.is_some(), runtime.bridge_last_sync_unix)
+            if remote_checked {
+                runtime.bridge_last_check_unix = now.timestamp();
+                runtime.bridge_last_check_utc = timestamp(now);
+            } else if runtime.bridge_last_check_unix == 0 {
+                let (unix, utc) = read_existing_last_check(out_dir);
+                runtime.bridge_last_check_unix = unix;
+                runtime.bridge_last_check_utc = utc;
+            }
+            (
+                runtime.runner.is_some(),
+                runtime.bridge_last_sync_unix,
+                (
+                    runtime.bridge_last_check_unix,
+                    runtime.bridge_last_check_utc.clone(),
+                ),
+            )
         }
-        None => (false, last_sync_unix_of(out_dir, logger)),
+        None => {
+            let check = if remote_checked {
+                (now.timestamp(), timestamp(now))
+            } else {
+                read_existing_last_check(out_dir)
+            };
+            (false, last_sync_unix_of(out_dir, logger), check)
+        }
     };
-    let status = bridge_status(report, houses, running, last_sync_unix, now);
+    let status = bridge_status_with_check(report, houses, running, last_sync_unix, last_check);
     if let Err(err) = write_client_status(
         &OutputLayout::detect(out_dir),
         &status,
@@ -888,6 +987,37 @@ mod tests {
         assert_eq!(
             PassReport::failed(at, "down".to_owned()).last_result(),
             "error"
+        );
+        assert_eq!(PassReport::fetch_waiting(at, at).last_result(), "waiting");
+        assert_eq!(
+            PassReport::setup_pending(at, "no_addon_folder").last_result(),
+            "setup_pending"
+        );
+    }
+
+    #[test]
+    fn skipped_passes_do_not_overwrite_last_check_unix() {
+        let now = Utc::now();
+        let waiting = PassReport::fetch_waiting(now, now);
+        assert!(!waiting.had_remote_check());
+        let status = bridge_status_with_check(
+            &waiting,
+            None,
+            true,
+            100,
+            (1_700_000_000, "2023-11-14T22:13:20Z".to_owned()),
+        );
+        assert_eq!(status.last_result, "waiting");
+        assert_eq!(status.last_check_unix, 1_700_000_000);
+
+        let default_status = bridge_status(&waiting, None, true, 100, now);
+        assert_eq!(default_status.last_check_unix, 0);
+
+        let pending = PassReport::setup_pending(now, "house_not_ready");
+        assert!(!pending.had_remote_check());
+        assert_eq!(
+            bridge_status(&pending, None, true, 0, now).last_result,
+            "setup_pending"
         );
     }
 

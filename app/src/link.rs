@@ -42,8 +42,10 @@ pub enum Phase {
     Expired,
     /// The Vault refused the link: the account has its two PCs already.
     MaxDevices,
-    /// The Vault could not be reached (or kept refusing to answer).
+    /// The Vault could not be reached (transport/network failure).
     Offline,
+    /// The Vault answered with a non-transport error (such as 404 or 5xx).
+    ServiceError,
 }
 
 /// The sign in of this run. `generation` changes with every start and cancel: a poll thread whose number is no longer
@@ -162,6 +164,7 @@ fn poll_name(phase: Phase) -> &'static str {
         Phase::Expired => "expired",
         Phase::MaxDevices => "max_devices_reached",
         Phase::Offline => "offline",
+        Phase::ServiceError => "service_error",
     }
 }
 
@@ -173,6 +176,7 @@ fn link_state_name(phase: Phase) -> Option<&'static str> {
         Phase::Expired => Some("expired"),
         Phase::MaxDevices => Some("max_devices"),
         Phase::Offline => Some("offline"),
+        Phase::ServiceError => Some("service_error"),
     }
 }
 
@@ -306,30 +310,44 @@ fn should_recover_unauthorized(err: &ApiError) -> bool {
     matches!(err, ApiError::Unauthorized { .. })
 }
 
+/// Whether `err` is an actual network/transport failure (as opposed to an HTTP response like 404/5xx).
+fn is_transport_error(err: &ApiError) -> bool {
+    matches!(err, ApiError::Transport(_))
+}
+
 /// The refusals of the Vault's start that the window shows with a screen of their own: the account has its two PCs,
-/// this PC already has a key, or the Vault asks it to wait a minute. `None` for any other failure.
+/// this PC already has a key, the Vault asks it to wait a minute, or a non-transport HTTP/service error. Only an actual
+/// transport failure returns `None` (routing to the offline screen).
 fn start_refusal(err: &ApiError) -> Option<&'static str> {
     if should_recover_unauthorized(err) {
         return Some("unauthorized");
     }
-    match err.error_code()? {
-        "max_devices_reached" => Some("max_devices_reached"),
-        "has_key" => Some("has_key"),
-        "rate_limited" => Some("rate_limited"),
-        _ => None,
+    if let Some(code) = err.error_code() {
+        match code {
+            "max_devices_reached" => return Some("max_devices_reached"),
+            "has_key" => return Some("has_key"),
+            "rate_limited" => return Some("rate_limited"),
+            _ => {}
+        }
+    }
+    if is_transport_error(err) {
+        None
+    } else {
+        Some("service_error")
     }
 }
 
 /// The refusals of this PC's registration that the window shows with a screen of their own: the guest limit of the PC
-/// or of its address, a build the Vault no longer accepts, a rate limit, and any other refusal of the Vault (for example a
-/// banned device). A registration that fails for any other reason is an offline sign in.
+/// or of its address, a build the Vault no longer accepts, a rate limit, a 4xx refusal, or a non-transport HTTP/service
+/// error. Only an actual transport failure returns `None` (routing to the offline screen).
 fn registration_refusal(err: &ApiError) -> Option<&'static str> {
     match err {
         ApiError::GuestLimit { .. } => Some("guest_limit"),
         ApiError::UpdateRequired { .. } => Some("update_required"),
         ApiError::HttpStatus { status: 429, .. } => Some("rate_limited"),
         ApiError::HttpStatus { status, .. } if (400..500).contains(status) => Some("refused"),
-        _ => None,
+        ApiError::Transport(_) => None,
+        _ => Some("service_error"),
     }
 }
 
@@ -701,13 +719,26 @@ fn run_poll(
                     }),
                 );
                 if failures >= MAX_POLL_FAILURES {
-                    if with_memory(app, |m| m.finish(generation, Phase::Offline)) {
+                    let phase = if is_transport_error(&err) {
+                        Phase::Offline
+                    } else {
+                        Phase::ServiceError
+                    };
+                    if with_memory(app, |m| m.finish(generation, phase)) {
                         logger.error(
                             "link",
-                            "link_offline",
+                            if phase == Phase::Offline {
+                                "link_offline"
+                            } else {
+                                "link_service_error"
+                            },
                             &poll_trace,
                             0,
-                            json!({ "failures": failures }),
+                            json!({
+                                "failures": failures,
+                                "status": err.status_code(),
+                                "code": err.error_code(),
+                            }),
                         );
                     }
                     return;
@@ -965,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_refusal_has_its_own_screen_and_others_stay_offline() {
+    fn a_start_refusal_has_its_own_screen_and_only_transport_stays_offline() {
         assert_eq!(
             start_refusal(&refused("max_devices_reached", 403)),
             Some("max_devices_reached")
@@ -975,12 +1006,27 @@ mod tests {
             start_refusal(&refused("rate_limited", 429)),
             Some("rate_limited")
         );
-        assert_eq!(start_refusal(&refused("something_else", 500)), None);
+        assert_eq!(
+            start_refusal(&refused("something_else", 500)),
+            Some("service_error")
+        );
+        assert_eq!(
+            start_refusal(&ApiError::NotFound {
+                status: 404,
+                code: None,
+                message: "Not Found".to_owned()
+            }),
+            Some("service_error")
+        );
+        assert_eq!(
+            start_refusal(&ApiError::InvalidResponse("bad json".to_owned())),
+            Some("service_error")
+        );
         assert_eq!(start_refusal(&ApiError::Transport("down".to_owned())), None);
     }
 
     #[test]
-    fn a_registration_refusal_has_its_own_screen_and_a_failure_to_reach_is_offline() {
+    fn a_registration_refusal_has_its_own_screen_and_only_transport_is_offline() {
         let guest_limit = ApiError::GuestLimit {
             code: "guest_ip_limit_reached".to_owned(),
             next_fetch_at: None,
@@ -1005,7 +1051,18 @@ mod tests {
             registration_refusal(&ApiError::Transport("down".to_owned())),
             None
         );
-        assert_eq!(registration_refusal(&refused("boom", 500)), None);
+        assert_eq!(
+            registration_refusal(&refused("boom", 500)),
+            Some("service_error")
+        );
+        assert_eq!(
+            registration_refusal(&ApiError::NotFound {
+                status: 404,
+                code: None,
+                message: "Not Found".to_owned()
+            }),
+            Some("service_error")
+        );
     }
 
     #[test]
@@ -1040,9 +1097,11 @@ mod tests {
         assert_eq!(poll_name(Phase::Expired), "expired");
         assert_eq!(poll_name(Phase::MaxDevices), "max_devices_reached");
         assert_eq!(poll_name(Phase::Offline), "offline");
+        assert_eq!(poll_name(Phase::ServiceError), "service_error");
         assert_eq!(link_state_name(Phase::Waiting), Some("waiting"));
         assert_eq!(link_state_name(Phase::MaxDevices), Some("max_devices"));
         assert_eq!(link_state_name(Phase::Offline), Some("offline"));
+        assert_eq!(link_state_name(Phase::ServiceError), Some("service_error"));
         assert_eq!(link_state_name(Phase::Linked), None);
         assert_eq!(link_state_name(Phase::Idle), None);
     }

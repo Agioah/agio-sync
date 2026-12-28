@@ -150,6 +150,7 @@
     $("opt-folder-value").textContent = (detected && detected.addon_dir) || t("options.folder_missing");
     renderHouse();
     setSwitch($("sw-opt-startup"), settings.start_with_windows);
+    setSwitch($("sw-opt-start-minimized"), settings.start_minimized);
     const notifyOn = !!(
       settings.notify_new_prices ||
       settings.notify_sync_problems ||
@@ -186,6 +187,11 @@
     $("sw-opt-startup").addEventListener("click", async () => {
       await save({ start_with_windows: !settings.start_with_windows });
       setSwitch($("sw-opt-startup"), settings.start_with_windows);
+    });
+
+    $("sw-opt-start-minimized").addEventListener("click", async () => {
+      await save({ start_minimized: !settings.start_minimized });
+      setSwitch($("sw-opt-start-minimized"), settings.start_minimized);
     });
 
     $("sw-opt-notify").addEventListener("click", async () => {

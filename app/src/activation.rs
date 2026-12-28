@@ -864,11 +864,32 @@ pub async fn register_guest(app: AppHandle) -> Result<Option<crate::guest::Guest
 }
 
 #[tauri::command]
-pub fn activate_license(
+pub async fn activate_license(
     app: AppHandle,
     activation_key: String,
 ) -> Result<ActivationStatusOut, ActivationError> {
-    let logger = logger_of(&app);
+    let app_for_task = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        activate_license_blocking(&app_for_task, &activation_key)
+    })
+    .await
+    .map_err(|err| {
+        logger_of(&app).error(
+            "activation",
+            "activation_task_failed",
+            &TraceContext::new(),
+            0,
+            serde_json::json!({ "error": err.to_string() }),
+        );
+        ActivationError::Unknown
+    })?
+}
+
+fn activate_license_blocking(
+    app: &AppHandle,
+    activation_key: &str,
+) -> Result<ActivationStatusOut, ActivationError> {
+    let logger = logger_of(app);
     let trace = TraceContext::new();
     let key = activation_key.trim();
     if key.is_empty() {
@@ -889,12 +910,12 @@ pub fn activate_license(
         0,
         serde_json::json!({}),
     );
-    let result = activate(&app, key, &logger, &trace);
+    let result = activate(app, key, &logger, &trace);
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     match &result {
         Ok(_) => {
             // The PC now uses this key's licence: a guest wait of the old token no longer applies.
-            crate::background::forget_guest(&app);
+            crate::background::forget_guest(app);
             logger.info(
                 "activation",
                 "activation_succeeded",

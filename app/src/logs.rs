@@ -1,7 +1,7 @@
 //! Structured JSON logs in the app's local data folder: one file per UTC day, seven days kept (Q4).
 //! The line format and redaction come from `agio-sync-core` (`Logger`), so the CLI and the app log alike.
 
-use agio_sync_core::logging::Logger;
+use agio_sync_core::logging::{Logger, TraceContext};
 use chrono::{NaiveDate, Utc};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -22,27 +22,43 @@ pub fn day_of_file_name(name: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(stem, "%Y-%m-%d").ok()
 }
 
-/// Deletes log files older than the retention window. Returns the names removed (for the log line).
-pub fn prune(dir: &Path, today: NaiveDate) -> io::Result<Vec<String>> {
-    let mut removed = Vec::new();
+/// Outcome of pruning expired log files.
+#[derive(Debug, Default)]
+pub struct PruneReport {
+    pub removed: Vec<String>,
+    pub failed: Vec<(String, String)>,
+}
+
+/// Deletes log files older than the retention window, returning the names removed and any `(file, error)` pairs that
+/// could not be deleted (never aborts on an individual locked file).
+pub fn prune(dir: &Path, today: NaiveDate) -> io::Result<PruneReport> {
+    let mut report = PruneReport::default();
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(removed),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(report),
         Err(err) => return Err(err),
     };
     for entry in entries {
-        let entry = entry?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                report.failed.push(("<entry>".to_owned(), err.to_string()));
+                continue;
+            }
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         let Some(day) = day_of_file_name(&name) else {
             continue;
         };
         if (today - day).num_days() > LOG_RETENTION_DAYS {
-            fs::remove_file(entry.path())?;
-            removed.push(name);
+            match fs::remove_file(entry.path()) {
+                Ok(()) => report.removed.push(name),
+                Err(err) => report.failed.push((name, err.to_string())),
+            }
         }
     }
-    removed.sort();
-    Ok(removed)
+    report.removed.sort();
+    Ok(report)
 }
 
 type Clock = Arc<dyn Fn() -> NaiveDate + Send + Sync>;
@@ -101,11 +117,21 @@ impl Write for DailyFileWriter {
     }
 }
 
-/// Opens the app logger on the given folder: prunes old files, then logs to the daily file.
+/// Opens the app logger on the given folder: prunes old files (logging any locked-file failures as warnings instead of
+/// aborting startup), then logs to the daily file.
 pub fn open_logger(dir: &Path) -> io::Result<(Logger, Vec<String>)> {
-    let removed = prune(dir, Utc::now().date_naive())?;
+    let report = prune(dir, Utc::now().date_naive())?;
     let logger = Logger::with_writer(Box::new(DailyFileWriter::new(dir)));
-    Ok((logger, removed))
+    for (file, error) in report.failed {
+        logger.warn(
+            "logs",
+            "log_prune_failed",
+            &TraceContext::new(),
+            0,
+            serde_json::json!({ "file": file, "error": error }),
+        );
+    }
+    Ok((logger, report.removed))
 }
 
 #[cfg(test)]
@@ -145,10 +171,34 @@ mod tests {
         ] {
             fs::write(dir.join(name), "{}\n").expect("write");
         }
-        let removed = prune(&dir, day("2026-12-02")).expect("prune");
-        assert_eq!(removed, vec!["agio-sync-2026-11-24.jsonl".to_owned()]);
+        let report = prune(&dir, day("2026-12-02")).expect("prune");
+        assert_eq!(
+            report.removed,
+            vec!["agio-sync-2026-11-24.jsonl".to_owned()]
+        );
+        assert!(report.failed.is_empty());
         assert!(dir.join("agio-sync-2026-11-25.jsonl").exists());
         assert!(dir.join("unrelated.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_collects_removal_failures_and_continues_with_remaining_files() {
+        let dir = temp_dir("prune-error");
+        fs::create_dir_all(&dir).expect("dir");
+        // A non-empty directory with an expired log name causes remove_file to fail without aborting prune.
+        let unremovable = dir.join("agio-sync-2026-11-20.jsonl");
+        fs::create_dir_all(&unremovable).expect("dir entry");
+        fs::write(unremovable.join("locked.txt"), "x").expect("inner");
+        fs::write(dir.join("agio-sync-2026-11-24.jsonl"), "{}\n").expect("expired");
+
+        let report = prune(&dir, day("2026-12-02")).expect("does not err");
+        assert_eq!(
+            report.removed,
+            vec!["agio-sync-2026-11-24.jsonl".to_owned()]
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].0, "agio-sync-2026-11-20.jsonl");
         let _ = fs::remove_dir_all(&dir);
     }
 

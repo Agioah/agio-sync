@@ -134,5 +134,9 @@
   "update.available": "Доступна новая версия Agio Sync ({version}).",
   "wizard.guest_limit": "Без ключа можно обновлять цены несколько раз в день.",
   "options.language": "Язык",
-  "options.language_auto": "Авто (язык Windows)"
+  "options.language_auto": "Авто (язык Windows)",
+  "general.start_minimized": "Запускать свёрнутым",
+  "general.start_minimized_desc": "Приложение запускается в трее и синхронизируется в фоне.",
+  "signin.service_error_title": "Проблема с сервисом",
+  "signin.service_error_body": "Не удалось войти прямо сейчас. Попробуйте позже."
 }
