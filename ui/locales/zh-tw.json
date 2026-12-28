@@ -15,6 +15,7 @@
   "ruleset.pvp": "PvP",
   "ruleset.roleplay": "RP",
   "ruleset.roleplay_pvp": "RP-PvP",
+  "ruleset.hardcore": "專家模式",
   "faction.alliance": "聯盟",
   "faction.horde": "部落",
   "faction.neutral": "中立",
@@ -138,5 +139,15 @@
   "general.start_minimized": "啟動時最小化",
   "general.start_minimized_desc": "應用程式會在系統匣中隱藏啟動並於背景同步。",
   "signin.service_error_title": "服務問題",
-  "signin.service_error_body": "目前無法登入，請稍後再試。"
+  "signin.service_error_body": "目前無法登入，請稍後再試。",
+  "options.houses": "拍賣場",
+  "options.houses_primary_value": "主要：{house}",
+  "options.houses_add": "新增拍賣場",
+  "options.houses_primary": "主要",
+  "options.houses_set_primary": "設為主要",
+  "options.houses_remove": "移除",
+  "options.houses_min_one": "至少需要保留一個拍賣場",
+  "options.houses_confirm_add": "新增",
+  "options.houses_cancel": "取消",
+  "options.houses_duplicate": "此拍賣場已在清單中。"
 }

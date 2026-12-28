@@ -749,6 +749,115 @@ select {
   padding-top: 4px;
 }
 
+/* Auction houses inline list & add selector */
+.house-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.house-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.house-item-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.house-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.house-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.house-item-sub {
+  font-size: 11px;
+  color: var(--dim);
+}
+
+.badge-primary {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #dca77f24;
+  color: var(--acc);
+  border: 1px solid #dca77f55;
+  white-space: nowrap;
+}
+
+.house-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.btn.xs {
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.house-remove-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.house-remove-btn:hover:not(:disabled) {
+  border-color: var(--bad);
+  color: var(--bad);
+  background: #f59a9a14;
+}
+
+.house-remove-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.house-add-panel {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.house-add-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .backup-item {
   display: flex;
   align-items: center;

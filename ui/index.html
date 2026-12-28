@@ -134,27 +134,29 @@
               <button id="btn-opt-folder" class="btn sm" type="button" data-i18n="options.folder_change">Cambiar</button>
             </div>
 
-            <!-- 3. House (Automatic or manual pickers) -->
+            <!-- 3. Auction houses (manual region + ruleset list) -->
             <div class="opt-row stack">
               <div class="opt-row-head">
                 <div class="opt-meta">
-                  <span class="title-sm" data-i18n="options.house">Casa de subastas</span>
+                  <span class="title-sm" data-i18n="options.houses">Casas de subastas</span>
                   <span id="opt-house-value" class="opt-value"></span>
                 </div>
-                <button id="sw-opt-auto-house" class="switch on" type="button" role="switch" aria-checked="true" data-i18n-aria-label="options.house_auto"><span></span></button>
+                <button id="btn-opt-add-house" class="btn sm" type="button" data-i18n="options.houses_add">Agregar casa</button>
               </div>
-              <div id="opt-manual-pickers" class="pickers hidden">
+              <div id="opt-houses-list" class="house-list"></div>
+              <div id="opt-house-add-panel" class="house-add-panel hidden">
                 <div>
                   <p class="field-label" data-i18n="house.region">Región</p>
-                  <div id="opt-regions" class="seg" role="group" data-i18n-aria-label="house.region"></div>
+                  <div id="opt-add-regions" class="seg" role="group" data-i18n-aria-label="house.region"></div>
                 </div>
                 <div>
                   <p class="field-label" data-i18n="house.ruleset">Tipo de reino</p>
-                  <div id="opt-rulesets" class="seg" role="group" data-i18n-aria-label="house.ruleset"></div>
+                  <div id="opt-add-rulesets" class="seg" role="group" data-i18n-aria-label="house.ruleset"></div>
                 </div>
-                <div>
-                  <p class="field-label" data-i18n="house.faction">Facción</p>
-                  <div id="opt-factions" class="seg" role="group" data-i18n-aria-label="house.faction"></div>
+                <p id="opt-house-add-error" class="message error hidden"></p>
+                <div class="house-add-actions">
+                  <button id="btn-opt-house-cancel" class="btn sm ghost" type="button" data-i18n="options.houses_cancel">Cancelar</button>
+                  <button id="btn-opt-house-confirm" class="btn sm primary" type="button" data-i18n="options.houses_confirm_add">Agregar</button>
                 </div>
               </div>
             </div>

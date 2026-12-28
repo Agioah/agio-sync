@@ -15,6 +15,7 @@
   "ruleset.pvp": "PvP",
   "ruleset.roleplay": "RP",
   "ruleset.roleplay_pvp": "RP-PvP",
+  "ruleset.hardcore": "Hardcore",
   "faction.alliance": "Alliance",
   "faction.horde": "Horde",
   "faction.neutral": "Neutre",
@@ -138,5 +139,15 @@
   "general.start_minimized": "Démarrer réduit",
   "general.start_minimized_desc": "L'application démarre masquée dans la zone de notification et synchronise en arrière-plan.",
   "signin.service_error_title": "Problème de service",
-  "signin.service_error_body": "Connexion impossible pour le moment. Réessaye plus tard."
+  "signin.service_error_body": "Connexion impossible pour le moment. Réessaye plus tard.",
+  "options.houses": "Hôtels des ventes",
+  "options.houses_primary_value": "Principal : {house}",
+  "options.houses_add": "Ajouter",
+  "options.houses_primary": "Principal",
+  "options.houses_set_primary": "Définir principal",
+  "options.houses_remove": "Retirer",
+  "options.houses_min_one": "Au moins un hôtel des ventes est requis",
+  "options.houses_confirm_add": "Ajouter",
+  "options.houses_cancel": "Annuler",
+  "options.houses_duplicate": "Cet hôtel des ventes est déjà dans la liste."
 }

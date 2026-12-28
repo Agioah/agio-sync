@@ -46,6 +46,13 @@
       state === "manual"
         ? { region: "eu", ruleset: "pvp", faction: "horde" }
         : null,
+    realms:
+      state === "manual"
+        ? [{ region: "eu", ruleset: "pvp", primary: true }]
+        : [
+            { region: "eu", ruleset: "normal", primary: true },
+            { region: "us", ruleset: "pvp", primary: false },
+          ],
     remembered_rulesets: {},
     start_with_windows: true,
     start_minimized: false,
@@ -191,11 +198,11 @@
     (listeners[event] || []).forEach((handler) => handler({ payload }));
 
   const commands = {
-    load_settings: () => ({ ...settings }),
+    load_settings: () => structuredClone(settings),
     get_language: () => languageOut(),
     save_settings: ({ settings: next }) => {
       const before = languageOut().code;
-      Object.assign(settings, next);
+      Object.assign(settings, structuredClone(next));
       if (languageOut().code !== before) emit("language-changed", languageOut());
     },
     detect_state: () => ({ ...detected }),
