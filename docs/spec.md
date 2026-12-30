@@ -354,12 +354,13 @@ The Worker refuses data to outdated prod apps after a grace period (the Worker's
 
 ## App icon
 
-- The app, the installer and the tray icon use the Agio "A" alone (no coin, no text). The source is the Agio minimap logo
-  (`docs/assets/agio-minimap-original.webp`). The icons in `app/icons/` are `32x32.png`, `128x128.png`,
-  `128x128@2x.png`, `icon.png` (512 px) and `icon.ico` (frames of 16, 24, 32, 48, 64, 128 and 256 px).
+- The app, the installer and the tray icon use the Agio "A" alone (no coin, no text). The icons in `app/icons/` still
+  show the earlier silver "A"; `docs/assets/agio-minimap-original.webp` now holds the current copper mark. The icons in
+  `app/icons/` are `32x32.png`, `128x128.png`, `128x128@2x.png`, `icon.png` (512 px) and `icon.ico` (frames of 16, 24, 32,
+  48, 64, 128 and 256 px).
 - Shipped from Agio Sync 0.12.4.
 - The tray adds its status dot on top of the A (`tray.rs`, `with_status_dot`).
-- The window title bar still shows a generic line-chart glyph (the `.logo` SVG in `ui/index.html`), not the A.
+- The window title bar shows the current copper "A" (`ui/index.html`).
 
 ## Known issues
 
