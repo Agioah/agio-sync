@@ -1,7 +1,9 @@
 use crate::api::{ExtrasOut, PricebookOut};
+use crate::compact::{compact_row_count, has_compact_table, TableKind};
 use crate::download_choice::{house_shown, HistoryRange, HouseChoice};
 use crate::layout::{AddonFile, OutputLayout};
 use crate::logging::{Logger, TraceContext};
+use crate::price_files::{price_file_bytes, write_price_file};
 use chrono::{DateTime, Local, NaiveDate, SecondsFormat, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Number, Value as JsonValue};
@@ -187,7 +189,14 @@ pub fn write_pricebook_outputs(
     if let Some(path) = &lua_path {
         atomic_write(path, lua_text.as_bytes(), logger, trace)?;
     }
-    atomic_write(&active_lua_path, lua_text.as_bytes(), logger, trace)?;
+    let active = price_file_bytes(
+        layout.form(),
+        AddonFile::Active.file_name(),
+        lua_text.as_bytes(),
+        logger,
+        trace,
+    );
+    atomic_write(&active_lua_path, &active, logger, trace)?;
 
     let mut state = load_etag_state(output_dir)?;
     let key = series_state_key(
@@ -852,7 +861,7 @@ pub fn write_history_lua(
             "packed_bytes_after": bytes_after,
         }),
     );
-    write_if_changed(&path, &text, logger, trace)
+    write_price_file(layout.form(), &path, text.as_bytes(), logger, trace)
 }
 
 pub const EXTRAS_FILENAME: &str = "pricebook_extras.lua";
@@ -1244,9 +1253,10 @@ pub fn write_active_houses_lua(
 ) -> Result<bool, WriterError> {
     let path = layout.path(AddonFile::Houses);
     let shown = addon_houses(houses, layout, active_faction, choice);
-    write_if_changed(
+    write_price_file(
+        layout.form(),
         &path,
-        &render_houses_lua(region, ruleset, &shown),
+        render_houses_lua(region, ruleset, &shown).as_bytes(),
         logger,
         trace,
     )
@@ -1344,6 +1354,10 @@ pub fn active_text_has_data(text: &str) -> bool {
     if active_file_series(text).is_none() || !text.contains("ns.PricebookData") {
         return false;
     }
+    if has_compact_table(text) {
+        // A broken compact table has no data that the addon can read.
+        return compact_row_count(text, TableKind::Prices).is_ok_and(|rows| rows > 0);
+    }
     let mut in_data = false;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -1376,16 +1390,24 @@ pub fn houses_text_has_data(text: &str) -> bool {
     text.contains("ns.PricebookHouses")
         && text.contains(&format!("schema = \"{HOUSES_SCHEMA}\""))
         && text.contains("region =")
+        && (!has_compact_table(text) || compact_row_count(text, TableKind::Prices).is_ok())
 }
 
 /// The value of a string field of the series table, as [`render_lua`] writes it (`    field = "value",`). The value is
 /// taken as it is, without unescaping: the series keys of the server are plain text.
-fn lua_header_string(text: &str, field: &str) -> Option<String> {
+pub(crate) fn lua_header_string(text: &str, field: &str) -> Option<String> {
     let prefix = format!("    {field} = \"");
     let line = text
         .lines()
         .find_map(|line| line.strip_prefix(prefix.as_str()))?;
     line.strip_suffix("\",").map(str::to_owned)
+}
+
+/// The raw Lua of a saved series body. `None` when the body is not a price book.
+pub(crate) fn render_series_json(raw_json: &[u8]) -> Option<String> {
+    serde_json::from_slice::<PricebookOut>(raw_json)
+        .ok()
+        .map(|book| render_lua(&book))
 }
 
 /// Re-renders the addon-facing copies of one saved series from its raw JSON (`<stem>.json`) in the current format. Only the
@@ -1416,7 +1438,7 @@ pub fn rerender_series_lua(
     let text = render_lua(&book);
     let mut written = Vec::new();
     let active = layout.path(AddonFile::Active);
-    if write_if_changed(&active, &text, logger, trace)? {
+    if write_price_file(layout.form(), &active, text.as_bytes(), logger, trace)? {
         written.push(active);
     }
     if !layout.is_split() {

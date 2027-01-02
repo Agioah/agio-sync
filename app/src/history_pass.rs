@@ -11,6 +11,7 @@ use crate::AppState;
 use agio_sync_core::api::{
     ApiError, HistoryOut, PricebookClient, PricebookOut, HISTORY_BATCH_LIMIT,
 };
+use agio_sync_core::compact::{expand_text, TableKind};
 use agio_sync_core::config::SecretToken;
 use agio_sync_core::download_choice::{HistoryItems, HistoryRange};
 use agio_sync_core::history_bundle::{parse_bundle, HistoryBundle};
@@ -76,6 +77,7 @@ fn pricebook_ids_from_lua(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err.to_string()),
     };
+    let raw = expand_text(&raw, TableKind::Prices).map_err(|e| e.to_string())?;
     let Some(book) =
         read_local_table(&raw, "book", Some(&["series", "items"])).map_err(|e| e.to_string())?
     else {
@@ -223,6 +225,7 @@ pub fn read_existing_history_items(
     if raw.trim().is_empty() {
         return Ok(BTreeMap::new());
     }
+    let raw = expand_text(&raw, TableKind::History).map_err(|e| e.to_string())?;
     let Some(history) =
         read_local_table(&raw, "history", Some(&["series", "items"])).map_err(|e| e.to_string())?
     else {
@@ -1551,6 +1554,76 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_fetch_keeps_the_items_of_a_compact_history_and_a_broken_one_is_not_overwritten() {
+        use agio_sync_core::compact::has_compact_table;
+        use agio_sync_core::layout::PriceForm;
+        let dir = temp_dir("guard-compact");
+        let series = HistorySeries {
+            region: "us",
+            ruleset: "normal",
+            faction: "horde",
+        };
+        let policy = HistoryPolicy {
+            range: HistoryRange::Days30,
+            all_items: true,
+        };
+        let hour = Utc::now().timestamp() / 3600;
+        let items: BTreeMap<u64, String> = (1..=70)
+            .map(|id| (id, format!("{hour},{id},,3|{},5,{id},", hour / 24)))
+            .collect();
+        let raw = OutputLayout::legacy(&dir);
+        let compact = raw.clone().with_form(PriceForm::Compact);
+        let write = |layout: &OutputLayout, items: &BTreeMap<u64, String>| {
+            write_history_lua(
+                layout,
+                Some(series),
+                Some("2026-12-31"),
+                policy,
+                items,
+                &Logger::stdout(),
+                &TraceContext::new(),
+            )
+            .expect("write")
+        };
+        let read = || read_existing_history_items(&raw, "us", "normal", "horde");
+
+        assert!(write(&raw, &items));
+        assert_eq!(read(), Ok(items.clone()), "the present form");
+        assert!(write(&compact, &items));
+        let path = raw.path(AddonFile::History);
+        let text = std::fs::read_to_string(&path).expect("file");
+        assert!(has_compact_table(&text));
+        assert_eq!(read(), Ok(items.clone()), "the compact form");
+        assert_eq!(
+            read_existing_history_items(&raw, "us", "normal", "alliance"),
+            Ok(BTreeMap::new()),
+            "another house is not carried over"
+        );
+
+        // Only item 7 is fetched, and the price book is empty: the other items stay.
+        let fetched = BTreeMap::from([(7u64, format!("{hour},900,,1|"))]);
+        let cache = HistoryCache::default();
+        let plan = guard_all_items_write(true, true, fetched.clone(), read(), &cache);
+        let HistoryWritePlan::Write(kept) = plan else {
+            panic!("the items are written");
+        };
+        assert!(write(&compact, &kept));
+        let mut expected = items;
+        expected.extend(fetched.clone());
+        assert_eq!(read(), Ok(expected));
+
+        std::fs::write(&path, &text[..text.len() / 2]).expect("broken file");
+        assert!(read().is_err());
+        assert_eq!(
+            guard_all_items_write(true, true, fetched, read(), &cache),
+            HistoryWritePlan::PreserveExisting {
+                reason: "existing_history_unreadable"
+            }
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn read_existing_history_items_ignores_different_series() {
         let dir = temp_dir("guard-series");
         let series = HistorySeries {
@@ -1660,6 +1733,18 @@ mod bridge_history_tests {
             .expect("reads")
             .expect("matches the house");
         assert_eq!(ids, [7, 2589, 10000].into_iter().collect::<BTreeSet<u64>>());
+
+        // The compact form of the same file gives the same ids.
+        let compact = agio_sync_core::compact::compact_text(
+            &agio_sync_core::writer::render_lua(&book),
+            TableKind::Prices,
+        );
+        assert_eq!(compact.packed.len(), 1);
+        std::fs::write(&path, &compact.text).expect("write");
+        assert_eq!(
+            pricebook_ids_from_lua(&path, "us", "normal", "horde"),
+            Ok(Some(ids))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

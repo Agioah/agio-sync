@@ -6,7 +6,9 @@
 //! through [`OutputLayout::path`]. The state files (`.etag-state.json`, the per-series JSON and the houses cache) stay
 //! in the addon folder, the root, in both layouts.
 
+use crate::compact::COMPACT_FORMAT;
 use crate::logging::{Logger, TraceContext};
+use crate::manifest::declared_packed_format;
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,16 +50,45 @@ impl AddonFile {
     }
 }
 
-/// The folder of the addon files for one addon folder, decided once per sync pass.
+/// The form of the price rows and of the history in the addon-facing files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PriceForm {
+    /// One text per item: the form every addon reads.
+    Raw,
+    /// The compact form (see [`crate::compact`]), for an addon that declares it.
+    Compact,
+}
+
+impl PriceForm {
+    /// The form for the format that an addon declares. A format this app does not know gets the raw files.
+    pub fn for_declared(packed_format: Option<u64>) -> Self {
+        if packed_format == Some(COMPACT_FORMAT) {
+            Self::Compact
+        } else {
+            Self::Raw
+        }
+    }
+
+    /// `"compact"` or `"raw"`, for the logs.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+/// The folder and the form of the addon files for one addon folder, decided once per sync pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputLayout {
     root: PathBuf,
     split: bool,
+    form: PriceForm,
 }
 
 impl OutputLayout {
     /// Decides the layout of `addon_dir` (the legacy `Agio` folder): split when `Agio_Prices\Agio_Prices.toc` exists
-    /// beside it.
+    /// beside it, and compact when the addon's manifest declares the compact format.
     pub fn detect(addon_dir: &Path) -> Self {
         let split = addon_dir
             .parent()
@@ -65,6 +96,7 @@ impl OutputLayout {
         Self {
             root: addon_dir.to_path_buf(),
             split,
+            form: PriceForm::for_declared(declared_packed_format(addon_dir)),
         }
     }
 
@@ -76,17 +108,29 @@ impl OutputLayout {
             "addon_layout_chosen",
             trace,
             0,
-            json!({ "layout": layout.name() }),
+            json!({ "layout": layout.name(), "price_form": layout.form().name() }),
         );
         layout
     }
 
-    /// The legacy layout: every file in `root`.
+    /// The legacy layout with raw files: every file in `root`.
     pub fn legacy(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
             split: false,
+            form: PriceForm::Raw,
         }
+    }
+
+    /// The same folders with another form of the price files.
+    pub fn with_form(mut self, form: PriceForm) -> Self {
+        self.form = form;
+        self
+    }
+
+    /// The form of the price rows and of the history in the addon-facing files.
+    pub fn form(&self) -> PriceForm {
+        self.form
     }
 
     /// The addon folder (`Agio`). The state files live here in both layouts.

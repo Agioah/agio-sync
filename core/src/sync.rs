@@ -7,6 +7,7 @@ use crate::download_choice::HouseChoice;
 use crate::history_bundle::{history_bundle_file_name, merge_bundle, render_bundle};
 use crate::layout::{AddonFile, OutputLayout};
 use crate::logging::{Logger, TraceContext};
+use crate::price_files::convert_price_files;
 use crate::writer::{
     active_file_has_data, active_file_series, atomic_write, ensure_extras_stub,
     houses_file_has_data, houses_file_name, houses_state_key, latest_sync_unix, load_etag_state,
@@ -429,6 +430,7 @@ fn run_pass_counts(
     }
     // The layout is decided once per pass, and logged here.
     let layout = OutputLayout::detect_logged(output_dir, logger, trace);
+    convert_price_files(&layout, None, logger, trace);
     upgrade_addon_format(&layout, target, houses, trace, logger);
     let counts = run_pricebook_pass(client, &layout, target, trace, logger)?;
     sync_extras(client, &layout, trace, logger);

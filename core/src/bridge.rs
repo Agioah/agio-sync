@@ -2,8 +2,9 @@ use crate::api::{map_http_error_with, ApiError};
 use crate::download_choice::HouseChoice;
 use crate::history_bundle::history_bundle_file_name;
 use crate::http::{self, MAX_DATA_BYTES, MAX_JSON_BYTES, MAX_MANIFEST_BYTES};
-use crate::layout::{AddonFile, OutputLayout};
+use crate::layout::{AddonFile, OutputLayout, PriceForm};
 use crate::logging::{Logger, TraceContext};
+use crate::price_files::{convert_price_files, raw_active_copy_path, write_price_file};
 use crate::realms::{
     place_realm_from_cache, prune_realm_caches, realm_active_cache_path, realm_cache_dir,
     realm_houses_cache_path, MultiRealmSyncReport, RealmPlacementReport, RealmSpec,
@@ -395,6 +396,7 @@ impl BridgeClient {
         fs::create_dir_all(output_dir)
             .map_err(|err| ApiError::InvalidResponse(format!("create output_dir: {err}")))?;
         let layout = OutputLayout::detect_logged(output_dir, &self.logger, trace);
+        convert_price_files(&layout, None, &self.logger, trace);
         // The house of `pricebook_active.lua`: an empty faction (all houses) has none.
         let active_faction = (!faction.is_empty()).then_some(faction);
         // A stored addon format other than the current one makes the bridge fetch the addon-facing copies again, whatever
@@ -465,6 +467,22 @@ impl BridgeClient {
                 output_dir.join(&entry.name)
             };
             let refresh_primary = stale_from.is_some() && is_primary;
+            if layout.is_split() && entry.name != EXTRAS_NAME {
+                if self.sync_split_active(
+                    token,
+                    machine_id,
+                    &layout,
+                    entry,
+                    refresh_primary,
+                    trace,
+                )? {
+                    report.pricebook_downloaded += 1;
+                    if refresh_primary {
+                        refreshed.push(AddonFile::Active.file_name());
+                    }
+                }
+                continue;
+            }
             let needs_download = match fs::read(&target) {
                 Ok(existing) => sha256_hex(&existing) != entry.sha256 || refresh_primary,
                 Err(_) => true,
@@ -484,17 +502,7 @@ impl BridgeClient {
         if let (false, Some(primary)) = (layout.is_split(), primary) {
             let src = output_dir.join(&primary.name);
             if let Ok(bytes) = fs::read(&src) {
-                let active_path = layout.path(AddonFile::Active);
-                let unchanged = fs::read(&active_path).is_ok_and(|current| current == bytes);
-                if !unchanged {
-                    write_atomic(
-                        &self.logger,
-                        trace,
-                        &active_path,
-                        &bytes,
-                        AddonFile::Active.file_name(),
-                    )?;
-                }
+                self.write_price(&layout, AddonFile::Active, &bytes, trace)?;
             }
         }
         layout.remove_legacy_copies(&self.logger, trace);
@@ -558,6 +566,7 @@ impl BridgeClient {
             .map_err(|err| ApiError::InvalidResponse(format!("create cache_root: {err}")))?;
 
         let layout = OutputLayout::detect_logged(output_dir, &self.logger, trace);
+        convert_price_files(&layout, Some(cache_root), &self.logger, trace);
         let stale_from = self.stale_addon_format(output_dir, trace);
 
         let extras_changed = match self.sync_extras_file(
@@ -764,6 +773,55 @@ impl BridgeClient {
             placement,
             current_houses,
         })
+    }
+
+    /// The active file of the split layout, from the primary file of the scope. The Vault's bytes are on this computer in
+    /// the active file itself while it is raw, or in the raw copy while it is compact; they are downloaded only when
+    /// neither has the checksum of the manifest. Returns whether they were downloaded.
+    fn sync_split_active(
+        &self,
+        token: &str,
+        machine_id: &str,
+        layout: &OutputLayout,
+        entry: &ManifestFile,
+        refresh: bool,
+        trace: &TraceContext,
+    ) -> Result<bool, ApiError> {
+        let copy = raw_active_copy_path(layout);
+        let local = [layout.path(AddonFile::Active), copy.clone()]
+            .into_iter()
+            .filter(|_| !refresh)
+            .filter_map(|path| fs::read(path).ok())
+            .find(|bytes| sha256_hex(bytes) == entry.sha256);
+        let downloaded = local.is_none();
+        let bytes = match local {
+            Some(bytes) => bytes,
+            None => {
+                let span = trace.child_span();
+                let bytes = self.download_file_traced(token, machine_id, &entry.name, &span)?;
+                verify_sha(&self.logger, &span, &bytes, &entry.sha256, &entry.name)?;
+                bytes
+            }
+        };
+        if layout.form() == PriceForm::Compact
+            && !fs::read(&copy).is_ok_and(|current| current == bytes)
+        {
+            write_atomic(&self.logger, trace, &copy, &bytes, &entry.name)?;
+        }
+        self.write_price(layout, AddonFile::Active, &bytes, trace)?;
+        Ok(downloaded)
+    }
+
+    /// Writes the raw bytes of an addon-facing price file in the form of the layout, when they change it.
+    fn write_price(
+        &self,
+        layout: &OutputLayout,
+        file: AddonFile,
+        raw: &[u8],
+        trace: &TraceContext,
+    ) -> Result<bool, ApiError> {
+        write_price_file(layout.form(), &layout.path(file), raw, &self.logger, trace)
+            .map_err(|err| ApiError::InvalidResponse(format!("write {}: {err}", file.file_name())))
     }
 
     fn sync_extras_file(
@@ -1018,13 +1076,7 @@ impl BridgeClient {
         let left_out = houses_left_out(layout, active_faction, choice);
         let shown: Vec<u8> =
             houses_text_without(&String::from_utf8_lossy(&whole), &left_out).into_bytes();
-        let target = layout.path(AddonFile::Houses);
-        let written = if fs::read(&target).is_ok_and(|current| current == shown) {
-            false
-        } else {
-            write_atomic(&self.logger, trace, &target, &shown, HOUSES_FILENAME)?;
-            true
-        };
+        let written = self.write_price(layout, AddonFile::Houses, &shown, trace)?;
         Ok(HousesSyncReport {
             changed: downloaded || written,
             bytes: shown.len(),
@@ -1818,7 +1870,8 @@ fn restore_active_from_local(
             let candidate = layout.root().join(name);
             if active_file_has_data(&candidate) {
                 if let Ok(bytes) = fs::read(&candidate) {
-                    let _ = atomic_write(&layout.path(AddonFile::Active), &bytes, logger, trace);
+                    let active = layout.path(AddonFile::Active);
+                    let _ = write_price_file(layout.form(), &active, &bytes, logger, trace);
                     return;
                 }
             }
@@ -1842,7 +1895,8 @@ fn restore_houses_from_local(
             let left_out = houses_left_out(layout, active_faction, houses);
             let shown =
                 houses_text_without(&String::from_utf8_lossy(&whole), &left_out).into_bytes();
-            let _ = atomic_write(&layout.path(AddonFile::Houses), &shown, logger, trace);
+            let target = layout.path(AddonFile::Houses);
+            let _ = write_price_file(layout.form(), &target, &shown, logger, trace);
             return;
         }
     }
