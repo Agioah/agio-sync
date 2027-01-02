@@ -191,6 +191,24 @@ The build chooses its channel with `AGIO_SYNC_CHANNEL` (`prod`, the default, or 
     houses file again, whatever their checksum says.
   - The stored format is written once those files are done. A pass that fails before that is retried by the next pass.
   - Each re-render logs `addon_files_rewritten` once (info) with `from`, `to`, the files written and the ETags cleared.
+- **Compact files.** An addon that has `"packed_format": 1` in `Agio/manifest.json` gets its price rows and its history in the
+  compact form. The addon owns the format: the contract is in its specification (Agioah/agio-addon#250, "Compact format 1"),
+  and `core/tests/fixtures` has its test vectors. Without the field, or with a number the app does not know, the files are the
+  ones described above, byte by byte. `OutputLayout::form` holds the choice, made once per pass.
+  - **Where.** `pricebook_active.lua`, `pricebook_houses.lua`, `pricebook_realm_N.lua` and `pricebook_history.lua`, in the same
+    folders. Everything else stays raw: the per-series copies, the whole houses file, the per-realm caches and the JSON files. The
+    checksums and the `304` answers are those of the raw data, so they do not change with the form.
+  - **How.** `compact.rs` turns the raw text of a file into its compact text and back; it is the only place that knows the format.
+    `price_files.rs` applies it as the last step of each write, then compares with the file on disk. Each block is read back
+    before it is used. A table that does not fit stays raw, and logs `price_table_left_raw` (warn) with the reason.
+  - **Change of form.** At the start of a pass, before any request and before a guest's wait, the files on disk are converted
+    (`price_files_converted`, info). To compact: from the file itself. To raw: from the file on this computer whose compact
+    form is exactly the one on disk; without one, the values of the compact file are written as rows. A converted file keeps its
+    time, because the time of the active file is shown as the last sync. A half-installed addon gets no conversion.
+  - **Raw copy.** In the split layout with one house, nothing else has the bytes of the active file, so they are kept in
+    `Agio\.raw\pricebook_active.lua` while the active file is compact.
+  - **Reading.** Every reader of these files takes both forms (`expand_text`, `compact_row_count`). A broken compact file counts as a
+    file without data for the prices, and as unreadable for the history, which is then not overwritten with fewer items.
 
 ## Download choice (the addon)
 

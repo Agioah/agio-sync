@@ -1,9 +1,10 @@
 //! Multi-realm cache management and addon file placement (`Agio_Realms` slots 1..=3).
 
 use crate::download_choice::HouseChoice;
-use crate::layout::{AddonFile, OutputLayout};
+use crate::layout::{AddonFile, OutputLayout, PriceForm};
 use crate::logging::{Logger, TraceContext};
-use crate::writer::{atomic_write, houses_file_name, houses_left_out, houses_text_without};
+use crate::price_files::write_price_file;
+use crate::writer::{houses_file_name, houses_left_out, houses_text_without};
 use serde_json::json;
 use std::fs;
 use std::io::ErrorKind;
@@ -274,6 +275,7 @@ pub fn place_realm_from_cache(
     trace: &TraceContext,
 ) -> RealmPlacementReport {
     let layout = OutputLayout::detect(addon_dir);
+    let form = layout.form();
     let active_faction = (!current_faction.is_empty()).then_some(current_faction);
     let mut report = RealmPlacementReport {
         current_ok: true,
@@ -287,7 +289,7 @@ pub fn place_realm_from_cache(
         if let Ok(active_bytes) = fs::read(&active_cache) {
             record_current_write(
                 &mut report,
-                write_if_bytes_changed(&active_target, &active_bytes, logger, trace),
+                write_if_bytes_changed(form, &active_target, &active_bytes, logger, trace),
             );
         } else if let Ok(existing_text) = fs::read_to_string(&active_target) {
             if !active_matches_realm_faction(&existing_text, current.0, current.1, current_faction)
@@ -295,6 +297,7 @@ pub fn place_realm_from_cache(
                 record_current_write(
                     &mut report,
                     write_if_bytes_changed(
+                        form,
                         &active_target,
                         EMPTY_ACTIVE_STUB.as_bytes(),
                         logger,
@@ -312,12 +315,18 @@ pub fn place_realm_from_cache(
         let filtered = houses_text_without(&whole_text, &left_out).into_bytes();
         record_current_write(
             &mut report,
-            write_if_bytes_changed(&layout.path(AddonFile::Houses), &filtered, logger, trace),
+            write_if_bytes_changed(
+                form,
+                &layout.path(AddonFile::Houses),
+                &filtered,
+                logger,
+                trace,
+            ),
         );
         let whole_target = layout.root().join(houses_file_name(current.0, current.1));
         record_current_write(
             &mut report,
-            write_if_bytes_changed(&whole_target, &whole_bytes, logger, trace),
+            write_if_bytes_changed(PriceForm::Raw, &whole_target, &whole_bytes, logger, trace),
         );
     }
 
@@ -329,6 +338,7 @@ pub fn place_realm_from_cache(
                 match slots.get(slot - 1) {
                     Some(&(region, ruleset)) => {
                         write_realm_slot(
+                            form,
                             &slot_path,
                             cache_root,
                             region,
@@ -343,6 +353,7 @@ pub fn place_realm_from_cache(
                         record_slot_write(
                             &mut report,
                             write_if_bytes_changed(
+                                form,
                                 &slot_path,
                                 SLOT_PLACEHOLDER.as_bytes(),
                                 logger,
@@ -377,6 +388,7 @@ fn record_slot_write(report: &mut RealmPlacementReport, outcome: Result<bool, St
 
 #[allow(clippy::too_many_arguments)]
 fn write_realm_slot(
+    form: PriceForm,
     slot_path: &Path,
     cache_root: &Path,
     region: &str,
@@ -391,7 +403,7 @@ fn write_realm_slot(
         Ok(rewritten) => {
             record_slot_write(
                 report,
-                write_if_bytes_changed(slot_path, rewritten.as_bytes(), logger, trace),
+                write_if_bytes_changed(form, slot_path, rewritten.as_bytes(), logger, trace),
             );
         }
         Err(()) => {
@@ -401,7 +413,13 @@ fn write_realm_slot(
             if !keep_existing {
                 record_slot_write(
                     report,
-                    write_if_bytes_changed(slot_path, SLOT_PLACEHOLDER.as_bytes(), logger, trace),
+                    write_if_bytes_changed(
+                        form,
+                        slot_path,
+                        SLOT_PLACEHOLDER.as_bytes(),
+                        logger,
+                        trace,
+                    ),
                 );
             }
         }
@@ -474,29 +492,24 @@ fn read_and_rewrite_slot(
     }
 }
 
+/// Writes a present file (raw bytes) in the form the addon reads, unless the file already holds exactly that.
 fn write_if_bytes_changed(
+    form: PriceForm,
     target: &Path,
     bytes: &[u8],
     logger: &Logger,
     trace: &TraceContext,
 ) -> Result<bool, String> {
-    if fs::read(target).is_ok_and(|existing| existing == bytes) {
-        return Ok(false);
-    }
-    match atomic_write(target, bytes, logger, trace) {
-        Ok(()) => Ok(true),
-        Err(err) => {
-            let msg = format!("{}: {err}", target.display());
-            logger.warn(
-                "realms",
-                "addon_file_write_failed",
-                trace,
-                0,
-                json!({ "path": target.display().to_string(), "error": err.to_string() }),
-            );
-            Err(msg)
-        }
-    }
+    write_price_file(form, target, bytes, logger, trace).map_err(|err| {
+        logger.warn(
+            "realms",
+            "addon_file_write_failed",
+            trace,
+            0,
+            json!({ "path": target.display().to_string(), "error": err.to_string() }),
+        );
+        format!("{}: {err}", target.display())
+    })
 }
 
 #[cfg(test)]

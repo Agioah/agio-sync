@@ -47,6 +47,7 @@ Conventional Commits, in English. Text in issues, pull requests and web pages is
   configuration, never a literal drive path in code. Default install locations are generic and documented.
 - The app writes the addon's data files into `Interface/AddOns/Agio/` of the configured install, and, with the split
   layout, the modules `Interface/AddOns/Agio_Prices/`, `Agio_History/` and `Agio_Houses/` (see `core/src/layout.rs`).
+  The addon fixes the compact form of those files: `core/src/compact.rs` never changes it on its own.
   A restore of a backup writes the account's `WTF/Account/<account>/SavedVariables/Agio.lua`, and only on the player's
   request. It writes nowhere else in the game folder.
 - Tokens and license keys are stored only in the OS credential store or encrypted at rest. They never appear in a log,

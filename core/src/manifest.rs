@@ -156,6 +156,16 @@ pub fn resolve_addon_dir(output_dir: &Path) -> std::path::PathBuf {
     output_dir.to_path_buf()
 }
 
+/// The compact price format the installed addon reads (`packed_format` of its manifest). `None` when there is no manifest,
+/// when it cannot be read or when it does not have the field: the addon then reads the present files only.
+pub fn declared_packed_format(addon_dir: &Path) -> Option<u64> {
+    let raw = fs::read(resolve_addon_dir(addon_dir).join(MANIFEST_FILENAME)).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&raw)
+        .ok()?
+        .get("packed_format")?
+        .as_u64()
+}
+
 /// Checks whether the addon installed in `addon_dir` (`Interface/AddOns/Agio`,
 /// or a sibling/parent path resolved via [`resolve_addon_dir`]) is compatible
 /// with `target_format`, `min_sync_version`, `supported_until`, and optionally

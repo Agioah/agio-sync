@@ -15,6 +15,7 @@ use agio_sync_core::config::{ScheduleMode, SecretToken, SyncTarget};
 use agio_sync_core::download_choice::HouseChoice;
 use agio_sync_core::layout::{AddonFile, OutputLayout};
 use agio_sync_core::logging::{Logger, TraceContext};
+use agio_sync_core::price_files::convert_installed_files;
 use agio_sync_core::realms::{MultiRealmSyncReport, RealmSpec, RealmSyncStatus};
 use agio_sync_core::sync::{sync_pass_scheduled, PassCounts, StopSignal, SyncError};
 use agio_sync_core::writer::{
@@ -617,6 +618,7 @@ fn run_pass_inner(app: &AppHandle, schedule: ScheduleMode) -> PassReport {
             if let Some(mut runtime) = lock_runtime(&state, logger) {
                 runtime.last_out_dir = Some(out_dir.clone());
             }
+            convert_addon_files(app, &out_dir, &trace);
             // No token yet: this PC registers as a guest by itself, with no key.
             match crate::activation::ensure_guest_token(app, logger) {
                 Ok(Some(access)) => {
@@ -864,6 +866,21 @@ fn run_pass_inner(app: &AppHandle, schedule: ScheduleMode) -> PassReport {
     };
 
     finish(app, schedule, report, started, &trace)
+}
+
+/// Brings the price files on disk to the form that the installed addon reads. It runs before the pass asks the Vault
+/// anything, so it needs no connection and a guest who waits gets it too.
+fn convert_addon_files(app: &AppHandle, out_dir: &Path, trace: &TraceContext) {
+    let state = app.state::<AppState>();
+    // A history pass that runs now writes the history file itself, in the right form.
+    let history_guard = state.history_lock.try_lock().ok();
+    convert_installed_files(
+        out_dir,
+        realm_cache_root(app).as_deref(),
+        history_guard.is_some(),
+        &state.logger,
+        trace,
+    );
 }
 
 /// Logs the end of a pass (start and end with duration), records it as the last result, and returns it.
